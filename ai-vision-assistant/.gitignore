@@ -20,3 +20,6 @@ uploads/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Ignore local sample photos
+backend/sample_images/
