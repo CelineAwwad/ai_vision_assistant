@@ -30,3 +30,18 @@ backend/try_ocr.py
 # Local object detection files
 backend/yolo11n.pt
 backend/try_detection.py
+# Isolated OCR benchmarks and downloaded models
+backend/.ocr-experiment-venv/
+backend/ocr_experiments/
+backend/.paddlex/
+backend/.paddleocr/
+backend/.EasyOCR/
+
+# Local OCR evaluation reports (not feature documentation)
+backend/OCR_EVALUATION.md
+backend/OCR_ARABIC_DIAGNOSIS.md
+backend/OCR_AUTOMATIC_EVALUATION.md
+backend/OCR_NEW_IMAGES_VALIDATION.md
+# Downloaded OCR weights
+backend/**/*.pth
+backend/**/*.onnx
