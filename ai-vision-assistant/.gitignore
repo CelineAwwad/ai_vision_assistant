@@ -23,3 +23,10 @@ Thumbs.db
 
 # Ignore local sample photos
 backend/sample_images/
+
+# Local OCR experiments
+backend/try_ocr.py
+
+# Local object detection files
+backend/yolo11n.pt
+backend/try_detection.py
