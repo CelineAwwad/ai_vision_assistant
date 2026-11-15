@@ -30,8 +30,8 @@ Quality scores/reasons and OCR/object boxes retain the existing component format
 Valid uploads otherwise retain HTTP 200; consumers must inspect processing and
 storage statuses. An empty objects/text list is not itself an inference failure.
 
-The existing `description` column stores literal recognized strings separated by
-newlines, or `No text recognized.` if there is no text. This is not an AI scene
+With the VLM disabled, the existing `description` column stores literal recognized strings separated by
+newlines, or `No text recognized.` if there is no text. This default is not an AI scene
 summary. `objects_detected` stores the unchanged list of object dictionaries in
 JSONB. Full OCR boxes/confidence and quality are returned but are not persisted;
 adding columns for them is outside this change. Existing observations are unchanged.
@@ -62,5 +62,14 @@ Keep .env ignored.
 
 ## Still separate work
 
-GET /frames, questions, Q&A history, scene descriptions, live transport, retention,
+GET /frames, questions, Q&A history, live transport, retention,
 authentication and image-file storage remain unimplemented. No new routes are added.
+
+## Optional actual-image VLM experiment
+
+VLM_ENABLED=false by default. See backend/VLM.md for direct original-image input,
+separate scene_description/tts_text/text fields and generation status. Successful
+generation stores a scene paragraph plus labeled verbatim OCR in the existing
+description field; no schema or frontend field changes. Disabled/error generation
+retains the original OCR-only persistence behavior. No automatic model download
+or replacement is performed.

@@ -152,3 +152,23 @@ def test_insert_failure_exits_transaction_with_exception():
     with patch('app.database.engine',engine),pytest.raises(OperationalError):
         save_observation('text',[])
     assert engine.begin.return_value.__exit__.call_args.args[0] is OperationalError
+
+
+def test_generated_description_retains_separate_ocr_and_tts(database,inference,monkeypatch):
+    monkeypatch.setenv('VLM_ENABLED','true')
+    with patch('app.pipeline.describe_scene',return_value='A chair is visible beside a sign.'):
+        data=upload(frame()).json()
+    assert data['storage_status']=='saved'
+    assert data['scene_description']==data['tts_text']=='A chair is visible beside a sign.'
+    assert data['text']==inference[1].return_value
+    assert data['observation']['description']=='A chair is visible beside a sign.\n\nRecognized text:\nمكتبة Library'
+    assert client.get('/observations').json()==[data['observation']]
+
+
+def test_vlm_error_still_saves_existing_successful_observation(database,inference,monkeypatch):
+    monkeypatch.setenv('VLM_ENABLED','true')
+    with patch('app.pipeline.describe_scene',side_effect=RuntimeError('offline')):
+        data=upload(frame()).json()
+    assert data['storage_status']=='saved' and data['scene_status']=='error'
+    assert data['observation']['description']=='مكتبة Library'
+    assert data['scene_description'] is None and data['tts_text'] is None

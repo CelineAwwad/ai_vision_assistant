@@ -105,10 +105,12 @@ async def upload_frame(file: UploadFile = File(...)):
     if processing["status"] != "processed":
         return response
 
-    # Literal OCR output, not an AI-generated scene description. No image files
-    # or additional schema fields are needed for the existing dashboard.
+    # Keep OCR separate in the response; retain it as labeled verbatim text
+    # alongside any generated scene summary in the existing database column.
     description = "\n".join(item["text"] for item in processing["text"] if item["text"].strip())
-    if not description:
+    if processing.get("scene_description"):
+        description = processing["scene_description"] + ("\n\nRecognized text:\n" + description if description else "")
+    elif not description:
         description = "No text recognized."
     try:
         response["observation"] = await run_in_threadpool(
