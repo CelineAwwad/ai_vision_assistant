@@ -4,7 +4,11 @@ from PIL import Image, UnidentifiedImageError
 from io import BytesIO
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
-from app.database import engine
+from app.database import engine, save_observation
+from app.pipeline import process_image
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 app = FastAPI(title="AI Vision Assistant API", version="0.1.0")
 
@@ -53,7 +57,7 @@ async def upload_frame(file: UploadFile = File(...)):
         )
 
     # Step 2: Read the uploaded image
-    contents = await file.read()
+    contents = await file.read(10 * 1024 * 1024 + 1)
 
     # Step 3: Check the file size (maximum 10 MB)
     if len(contents) > 10 * 1024 * 1024:
@@ -81,17 +85,42 @@ async def upload_frame(file: UploadFile = File(...)):
                 detail="Invalid image format"
             )
 
-    except (UnidentifiedImageError, OSError, ValueError):
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
         raise HTTPException(
             status_code=400,
             detail="Invalid or corrupted image"
         )
 
-    # Step 5: Return image information
-    return {
+    # Preserve the existing metadata fields; pipeline/storage fields are additive.
+    processing = await run_in_threadpool(process_image, contents)
+    response = {
         "filename": file.filename,
         "format": image_format,
         "width": width,
-        "height": height
+        "height": height,
+        **processing,
+        "storage_status": "not_saved",
+        "observation": None,
     }
+    if processing["status"] != "processed":
+        return response
 
+    # Literal OCR output, not an AI-generated scene description. No image files
+    # or additional schema fields are needed for the existing dashboard.
+    description = "\n".join(item["text"] for item in processing["text"] if item["text"].strip())
+    if not description:
+        description = "No text recognized."
+    try:
+        response["observation"] = await run_in_threadpool(
+            save_observation, description, processing["objects"]
+        )
+    except SQLAlchemyError:
+        response["storage_status"] = "error"
+        response["errors"].append({
+            "stage": "storage",
+            "type": "DatabaseError",
+            "message": "Observation could not be saved",
+        })
+        return JSONResponse(status_code=503, content=response)
+    response["storage_status"] = "saved"
+    return response

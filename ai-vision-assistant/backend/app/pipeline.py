@@ -1,0 +1,62 @@
+﻿"""Reusable CPU image pipeline, independent of HTTP and database storage."""
+
+from app.image_processing import evaluate_frame
+from app.object_detection import detect_objects
+from app.ocr import extract_text
+
+
+def process_image(
+    image_bytes: bytes,
+    previous_frame: bytes | None = None,
+    *,
+    blur_threshold: float = 100.0,
+    min_brightness: float = 40.0,
+    max_brightness: float = 220.0,
+    duplicate_difference: int = 5,
+) -> dict:
+    """Filter encoded image bytes, then run the existing CPU YOLO and EasyOCR stages.
+
+    Callers own frame history (normally the last successfully processed frame).
+    Rejected frames never invoke inference. Independent inference failures retain
+    the successful stage's results. Invalid configuration raises ValueError;
+    invalid frames and stage failures are returned as structured errors.
+    """
+    if blur_threshold < 0:
+        raise ValueError("blur_threshold must be nonnegative")
+    if not 0 <= min_brightness <= max_brightness <= 255:
+        raise ValueError("brightness limits must satisfy 0 <= min <= max <= 255")
+    if not 0 <= duplicate_difference <= 128:
+        raise ValueError("duplicate_difference must be between 0 and 128")
+
+    result = {"status": "error", "quality": None, "objects": [], "text": [], "errors": []}
+    try:
+        if not image_bytes:
+            raise ValueError("Image data is empty")
+        if previous_frame is not None and not previous_frame:
+            raise ValueError("Previous frame data is empty")
+        result["quality"] = evaluate_frame(
+            image_bytes,
+            previous_frame=previous_frame,
+            blur_threshold=blur_threshold,
+            min_brightness=min_brightness,
+            max_brightness=max_brightness,
+            duplicate_difference=duplicate_difference,
+        )
+    except Exception as exc:
+        result["errors"].append({"stage": "quality", "type": type(exc).__name__, "message": str(exc)})
+        return result
+
+    if not result["quality"]["should_process"]:
+        result["status"] = "skipped"
+        return result
+
+    # The existing loaders cache models; no additional model or GPU path is used.
+    for stage, key, run in (("detection", "objects", detect_objects),
+                            ("ocr", "text", extract_text)):
+        try:
+            result[key] = run(image_bytes)
+        except Exception as exc:
+            result["errors"].append({"stage": stage, "type": type(exc).__name__, "message": str(exc)})
+    failures = len(result["errors"])
+    result["status"] = "processed" if failures == 0 else "partial" if failures == 1 else "error"
+    return result
