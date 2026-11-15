@@ -1,8 +1,9 @@
-﻿"""Reusable CPU image pipeline, independent of HTTP and database storage."""
+"""Reusable CPU image pipeline, independent of HTTP and database storage."""
 
 from app.image_processing import evaluate_frame
 from app.object_detection import detect_objects
 from app.ocr import extract_text
+from app.scene_description import describe_scene, is_enabled
 
 
 def process_image(
@@ -28,7 +29,10 @@ def process_image(
     if not 0 <= duplicate_difference <= 128:
         raise ValueError("duplicate_difference must be between 0 and 128")
 
-    result = {"status": "error", "quality": None, "objects": [], "text": [], "errors": []}
+    vlm_enabled = is_enabled()
+    result = {"status": "error", "quality": None, "objects": [], "text": [], "errors": [],
+              "scene_description": None, "tts_text": None,
+              "scene_status": "skipped" if vlm_enabled else "disabled", "scene_error": None}
     try:
         if not image_bytes:
             raise ValueError("Image data is empty")
@@ -59,4 +63,12 @@ def process_image(
             result["errors"].append({"stage": stage, "type": type(exc).__name__, "message": str(exc)})
     failures = len(result["errors"])
     result["status"] = "processed" if failures == 0 else "partial" if failures == 1 else "error"
+    if vlm_enabled and result["status"] == "processed":
+        try:
+            description = describe_scene(image_bytes, objects=result["objects"], text=result["text"])
+            result.update(scene_description=description, tts_text=description, scene_status="generated")
+        except Exception as exc:
+            # An optional VLM failure must not discard successfully processed evidence.
+            result["scene_status"] = "error"
+            result["scene_error"] = {"type": type(exc).__name__, "message": "Scene description unavailable"}
     return result

@@ -107,3 +107,13 @@ records. No database users, passwords or schema were changed during verification
 Copy .env.example to a Git-ignored .env and configure the existing database credentials.
 Start from backend with --env-file .env; no credentials are included in the repository.
 Verification photos, raw results and model weights remain local and Git-ignored.
+
+## Optional VLM scene descriptions
+
+See VLM.md for the opt-in original-image Qwen client. It runs only after the base
+quality/detection/OCR stages succeed. scene_description and tts_text are separate
+from the unchanged text list, and scene_status/scene_error explicitly report the
+optional stage. A VLM failure does not discard successfully processed evidence.
+When generated, the existing description column contains the scene paragraph and
+a labeled verbatim OCR section. With generation disabled/failed, previous OCR-only
+storage remains. No schema, frontend or database connection changes are required.

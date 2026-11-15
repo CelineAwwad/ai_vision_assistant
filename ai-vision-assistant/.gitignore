@@ -45,3 +45,7 @@ backend/OCR_NEW_IMAGES_VALIDATION.md
 # Downloaded OCR weights
 backend/**/*.pth
 backend/**/*.onnx
+
+# Local VLM runtime/model artifacts
+backend/vlm_experiments/
+*.gguf
