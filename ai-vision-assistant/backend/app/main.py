@@ -1,7 +1,5 @@
 """Minimal backend; additional features will be implemented incrementally."""
-from threading import Lock
-
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from PIL import Image, UnidentifiedImageError
 from io import BytesIO
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,15 +10,18 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from app.transcription import InvalidAudio, transcribe_recording
+from app import memory
+from app.inference import inference_lock as _inference_lock, run_inference
 
 app = FastAPI(title="AI Vision Assistant API", version="0.1.0")
+app.include_router(memory.router)
 
 # Local web development only. Restrict origins when deployed.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -48,18 +49,6 @@ def get_observations():
 
         return observations
 
-
-
-_inference_lock = Lock()
-
-
-def run_inference(work, *args, **kwargs):
-    if not _inference_lock.acquire(blocking=False):
-        raise HTTPException(status_code=503, detail="Inference is busy. Try again shortly.")
-    try:
-        return work(*args, **kwargs)
-    finally:
-        _inference_lock.release()
 
 
 @app.post("/transcribe")
@@ -92,7 +81,13 @@ async def transcribe(file: UploadFile = File(...), language: str = Form("auto"))
 async def upload_frame(
     file: UploadFile = File(...), question: str | None = Form(None),
     language: str = Form("en"),
+    memory_token: str | None = Header(None, alias=memory.SESSION_HEADER),
+    stream_id: str | None = Form(None),
 ):
+    if stream_id is not None and (question is not None or memory_token is None):
+        raise HTTPException(400, "Camera frames must use a memory session without a question.")
+    scope = memory.scope_for(memory_token) if memory_token is not None and question is None else None
+    stream = memory.capture_stream(stream_id)
     if question is not None:
         question = question.strip()
         if not question or len(question) > 500:
@@ -143,7 +138,17 @@ async def upload_frame(
 
     # Preserve the existing metadata fields; pipeline/storage fields are additive.
     options = {} if question is None else {"question": question, "language": language}
-    processing = await run_in_threadpool(run_inference, process_image, contents, **options)
+    observation = None
+    if scope is None:
+        processing = await run_in_threadpool(run_inference, process_image, contents, **options)
+    else:
+        media = "image/jpeg" if image_format == "JPEG" else "image/png"
+        try:
+            processing, observation = await run_in_threadpool(
+                run_inference, memory.process_and_store, scope, stream, contents, media
+            )
+        except SQLAlchemyError as exc:
+            raise memory.unavailable() from exc
     response = {
         "filename": file.filename,
         "format": image_format,
@@ -153,7 +158,12 @@ async def upload_frame(
         "storage_status": "not_saved",
         "observation": None,
     }
-    # Question answers are transient; the existing history stores observations.
+    if scope is not None:
+        if observation is not None:
+            response.update(storage_status="saved", observation=observation)
+        return response
+
+    # Selected-image answers are transient; the legacy history stores observations.
     if question is not None or processing["status"] != "processed":
         return response
 

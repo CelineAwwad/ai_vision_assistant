@@ -8,10 +8,25 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 function Dashboard() {
   const [status, setStatus] = useState('Checking…');
   useEffect(() => {
-    fetch(`${API_URL}/health`)
-      .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-      .then((data) => setStatus(data.status === 'ok' ? 'Connected' : 'Unexpected response'))
-      .catch(() => setStatus('Offline — start the backend'));
+    const controller = new AbortController();
+    let nextCheck: number | undefined;
+    async function checkBackend() {
+      try {
+        const response = await fetch(`${API_URL}/health`, { signal: controller.signal });
+        if (!response.ok) throw new Error('Health check failed');
+        const data = await response.json();
+        if (!controller.signal.aborted) setStatus(data.status === 'ok' ? 'Connected' : 'Unexpected response');
+      } catch {
+        if (!controller.signal.aborted) setStatus('Offline — start the backend');
+      } finally {
+        if (!controller.signal.aborted) nextCheck = window.setTimeout(checkBackend, 15_000);
+      }
+    }
+    void checkBackend();
+    return () => {
+      controller.abort();
+      window.clearTimeout(nextCheck);
+    };
   }, []);
 
   const connection = status === 'Connected' ? 'online' : status === 'Checking…' ? 'checking' : 'offline';

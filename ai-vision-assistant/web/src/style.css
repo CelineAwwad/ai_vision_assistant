@@ -387,6 +387,17 @@ a { color: inherit; }
 .speech-status { margin-top: 0.55rem; }
 .empty-state { margin-top: 0.85rem; padding: 0.85rem 1rem; border-radius: 0.75rem; color: var(--muted); background: var(--cream); font-size: 0.93rem; line-height: 1.5; }
 
+.memory-card { grid-column: 1 / -1; }
+.memory-form { display: grid; gap: 0.75rem; margin-block: 1rem; }
+.memory-dates { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.memory-dates .field { flex: 1 1 13rem; }
+.memory-dates input {
+  width: 100%; min-width: 0; min-height: 44px; padding: 0.55rem 0.7rem;
+  border: 1px solid #cbd3c7; border-radius: 0.65rem; background: var(--cream);
+  color: inherit; font: inherit;
+}
+.memory-source, .memory-image-button { margin-top: 0.65rem; }
+.memory-image { display: block; max-width: 100%; max-height: 18rem; margin-top: 0.7rem; }
 .history { margin-top: 1.05rem; }
 .history-list { display: grid; gap: 0.6rem; margin: 1rem 0 0; padding: 0; list-style: none; }
 .history-list li {

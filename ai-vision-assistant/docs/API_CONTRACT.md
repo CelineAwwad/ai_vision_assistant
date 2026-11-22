@@ -92,10 +92,16 @@ Real PostgreSQL insertion and retrieval were verified with the existing local
 credentials loaded from .env; a rejected upload left the record count unchanged.
 Keep .env ignored.
 
+## Multimedia memory
+
+The optional session-scoped picture timeline, time/content search, historical
+questions and retention endpoints are documented in [Multimedia memory](MULTIMEDIA_MEMORY.md).
+They are disabled until the separately approved database migration is applied.
+
 ## Still separate work
 
-GET /frames, questions, Q&A history, live transport, retention,
-authentication and image-file storage remain unimplemented. No new routes are added.
+Live mobile transport and authenticated multi-user accounts remain separate work.
+The original observations endpoint retains its local development contract.
 
 ## Optional actual-image VLM experiment
 
