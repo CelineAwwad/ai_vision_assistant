@@ -13,10 +13,48 @@ function Dashboard() {
       .then((data) => setStatus(data.status === 'ok' ? 'Connected' : 'Unexpected response'))
       .catch(() => setStatus('Offline — start the backend'));
   }, []);
-  return <main><h1>AI Vision Assistant</h1><SceneDescription apiUrl={API_URL} /><Observations /><p>Development dashboard — initial setup</p><section><strong>Backend:</strong> {status}</section></main>;
+
+  const connection = status === 'Connected' ? 'online' : status === 'Checking…' ? 'checking' : 'offline';
+
+  return (
+    <>
+      <a className="skip-link" href="#workspace">Skip to workspace</a>
+      <header className="topbar">
+        <div className="topbar__inner">
+          <nav className="navigation" aria-label="Dashboard">
+            <a className="navigation__workspace" href="#workspace">
+              <span className="brand-mark" aria-hidden="true"><i /></span>
+              Workspace
+            </a>
+            <a href="#observations">Observations</a>
+          </nav>
+          <p className={`connection connection--${connection}`} role="status">
+            <span aria-hidden="true" /> <strong>Backend</strong> {status}
+          </p>
+        </div>
+      </header>
+      <main id="workspace" className="dashboard">
+        <header className="hero">
+          <div className="hero__copy">
+            <h1>AI Vision Assistant</h1>
+            <p>Explore an image, ask questions by typing or speaking, and listen to the answers.</p>
+          </div>
+          <div className="hero-art" aria-hidden="true">
+            <span className="hero-art__orbit hero-art__orbit--outer" />
+            <span className="hero-art__orbit hero-art__orbit--inner" />
+            <span className="hero-art__dot" />
+            <div className="hero-art__tile"><span className="hero-art__focus"><i /></span></div>
+          </div>
+        </header>
+        <SceneDescription apiUrl={API_URL} />
+        <Observations />
+      </main>
+    </>
+  );
 }
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode><Dashboard /></React.StrictMode>);
+
 function Observations() {
   const [observations, setObservations] = React.useState<
     { id: number; description: string; observed_at: string }[]
@@ -30,18 +68,19 @@ function Observations() {
   }, []);
 
   return (
-    <section>
-      <h2>Recent Observations</h2>
-
+    <section className="card history" id="observations" aria-labelledby="observations-heading">
+      <header className="card-heading">
+        <span className="icon-tile" aria-hidden="true"><i className="glyph glyph--history" /></span>
+        <h2 id="observations-heading">Recent Observations</h2>
+      </header>
       {observations.length === 0 ? (
-        <p>No observations found.</p>
+        <p className="empty-state">No observations found.</p>
       ) : (
-        <ul>
+        <ul className="history-list">
           {observations.map((observation) => (
             <li key={observation.id}>
-              <strong>{observation.description}</strong>
-              <br />
-              <small>{new Date(observation.observed_at).toLocaleString()}</small>
+              <time dateTime={observation.observed_at}>{new Date(observation.observed_at).toLocaleString()}</time>
+              <p dir="auto">{observation.description}</p>
             </li>
           ))}
         </ul>
