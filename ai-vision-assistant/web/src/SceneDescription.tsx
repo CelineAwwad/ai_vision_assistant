@@ -13,6 +13,7 @@ type FrameResponse = {
 
 export function SceneDescription({ apiUrl }: { apiUrl: string }) {
   const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<{ file: File; url: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [description, setDescription] = useState('');
   const [answer, setAnswer] = useState('');
@@ -30,6 +31,16 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
   const speech = typeof window.SpeechSynthesisUtterance === 'function'
     ? window.speechSynthesis
     : undefined;
+
+  useEffect(() => {
+    if (!file || !['image/jpeg', 'image/png'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+      setPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreview({ file, url });
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
 
   useEffect(() => () => {
     request.current?.abort();
@@ -202,74 +213,130 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
     }
   }
 
+  const hasResponse = Boolean(answer || description);
+  const controlsBusy = loading || voice.phase !== 'idle';
+  const visiblePreview = preview && preview.file === file ? preview.url : null;
+  const listening = voice.phase === 'recording';
+
   return (
-    <section aria-labelledby="scene-description-heading">
-      <h2 id="scene-description-heading">Describe an image</h2>
-      <form onSubmit={upload}>
-        <label htmlFor="scene-image">Image (JPEG or PNG, up to 10 MiB)</label>
-        <p>
-          <input id="scene-image" type="file" accept="image/jpeg,image/png"
-            disabled={loading || voice.phase !== 'idle'} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
-        </p>
-        <button type="submit" disabled={!file || loading || voice.phase !== 'idle'}>Get Description</button>
-      </form>
-      <form onSubmit={event => {
-        event.preventDefault();
-        const questionLanguage = /\p{Script=Arabic}/u.test(question) ? 'ar' : 'en';
-        void requestImage(question, language === 'auto' ? questionLanguage : language);
-      }}>
-        <p>
-          <label htmlFor="speech-language">Language </label>
-          <select id="speech-language" value={language} disabled={loading || voice.phase !== 'idle'}
-            onChange={event => setLanguage(event.target.value)}>
-            <option value="auto">Detect speech language</option>
-            <option value="en">English</option>
-            <option value="ar">Arabic</option>
-          </select>
-        </p>
-        {voice.supported ? (
-          <button type="button" disabled={loading || voice.phase === 'permission' || voice.phase === 'finishing'}
-            onClick={() => {
-              if (voice.phase === 'recording') voice.stop();
-              else {
-                stopSpeech();
-                setSpeechMessage('');
-                setVoiceMessage('');
-                void voice.start();
-              }
-            }}>
-            {voice.phase === 'recording' ? 'Stop Listening' : 'Start Listening'}
+    <div className="workspace-grid">
+      <section className="card tool-card upload-card" aria-labelledby="scene-description-heading">
+        <header className="card-heading">
+          <span className="icon-tile" aria-hidden="true"><i className="glyph glyph--image" /></span>
+          <div>
+            <h2 id="scene-description-heading">Describe an image</h2>
+            <p>Choose an image to get a scene description.</p>
+          </div>
+        </header>
+        <form className="card-form" onSubmit={upload}>
+          <div className="upload-picker">
+            <input id="scene-image" className="visually-hidden" type="file" accept="image/jpeg,image/png"
+              aria-describedby="image-formats" disabled={controlsBusy}
+              onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+            <label className="upload-area" htmlFor="scene-image">
+              {visiblePreview ? (
+                <img className="upload-preview" src={visiblePreview} alt="Selected image preview" />
+              ) : (
+                <span className="upload-glyph" aria-hidden="true">↑</span>
+              )}
+              <span className="upload-action">{file ? 'Choose another image' : 'Choose an image'}</span>
+              {file && <span className="upload-filename" dir="auto">{file.name}</span>}
+              <span className="upload-hint" id="image-formats">JPEG or PNG · Up to 10 MiB</span>
+            </label>
+          </div>
+          <button className="button button--primary card-submit" type="submit" disabled={!file || controlsBusy}>
+            {loading && uploadMessage.startsWith('Analyzing') && <span className="spinner" aria-hidden="true" />}
+            Get Description
           </button>
-        ) : <p>Microphone recording is unavailable. Use HTTPS or localhost, or type a question.</p>}
-        <p role="status">
-          {voice.error || (voice.phase === 'permission' ? 'Waiting for microphone permission…'
-            : voice.phase === 'recording' ? 'Listening…' : voiceMessage)}
+        </form>
+      </section>
+
+      <section className="card tool-card question-card" aria-labelledby="question-heading">
+        <header className="card-heading">
+          <span className="icon-tile icon-tile--sage" aria-hidden="true"><i className="glyph glyph--mic" /></span>
+          <div>
+            <h2 id="question-heading">Ask a question</h2>
+            <p>Speak or type a question about your image.</p>
+          </div>
+        </header>
+        <form className="card-form" onSubmit={event => {
+          event.preventDefault();
+          const questionLanguage = /\p{Script=Arabic}/u.test(question) ? 'ar' : 'en';
+          void requestImage(question, language === 'auto' ? questionLanguage : language);
+        }}>
+          <div className="voice-settings">
+            <div className="field">
+              <label htmlFor="speech-language">Language</label>
+              <select id="speech-language" value={language} disabled={controlsBusy}
+                onChange={event => setLanguage(event.target.value)}>
+                <option value="auto">Detect speech language</option>
+                <option value="en">English</option>
+                <option value="ar">Arabic</option>
+              </select>
+            </div>
+            {voice.supported ? (
+              <button className={`button button--mic${listening ? ' button--listening' : ''}`} type="button"
+                disabled={loading || voice.phase === 'permission' || voice.phase === 'finishing'}
+                onClick={() => {
+                  if (listening) voice.stop();
+                  else {
+                    stopSpeech();
+                    setSpeechMessage('');
+                    setVoiceMessage('');
+                    void voice.start();
+                  }
+                }}>
+                <i className={`glyph ${listening ? 'glyph--stop' : 'glyph--mic'}`} aria-hidden="true" />
+                {listening ? 'Stop Listening' : 'Start Listening'}
+              </button>
+            ) : <p className="field-note">Microphone recording is unavailable. Use HTTPS or localhost, or type a question.</p>}
+          </div>
+          <p className={`field-note voice-status${voice.error ? ' field-note--error' : ''}`} role="status">
+            {voice.error || (voice.phase === 'permission' ? 'Waiting for microphone permission…'
+              : listening ? 'Listening…' : voiceMessage)}
+          </p>
+          <div className="field question-field">
+            <label htmlFor="image-question">Question or transcript</label>
+            <textarea id="image-question" value={question} dir="auto" rows={3} maxLength={500}
+              placeholder="What is written on the sign?"
+              disabled={controlsBusy} onChange={event => setQuestion(event.target.value)} />
+          </div>
+          <button className="button button--ask card-submit" type="submit" disabled={!file || !question.trim() || controlsBusy}>
+            {loading && uploadMessage.startsWith('Answering') && <span className="spinner" aria-hidden="true" />}
+            Ask Question
+          </button>
+        </form>
+      </section>
+
+      <section className="card response-card" aria-labelledby="response-heading">
+        <header className="card-heading">
+          <span className="icon-tile" aria-hidden="true"><i className="glyph glyph--answer" /></span>
+          <div>
+            <h2 id="response-heading">AI response</h2>
+            {hasResponse && <p>{answer ? 'Answer to your question' : 'Scene description'}</p>}
+          </div>
+        </header>
+        <p role="status" className={`response-status${hasResponse ? ' response-status--success' : uploadMessage && !loading ? ' response-status--error' : ''}`}>
+          {loading && <span className="spinner" aria-hidden="true" />}{uploadMessage}
         </p>
-        <p>
-          <label htmlFor="image-question">Question about the image </label>
-          <textarea id="image-question" value={question} dir="auto" rows={3} maxLength={500}
-            disabled={loading || voice.phase !== 'idle'}
-            onChange={event => setQuestion(event.target.value)} />
-        </p>
-        <button type="submit" disabled={!file || !question.trim() || loading || voice.phase !== 'idle'}>
-          Ask Question
-        </button>
-      </form>
-      <p role="status">{uploadMessage}</p>
-      {answer && <p dir="auto" lang={answerLanguage}>{answer}</p>}
-      {description && <p>{description}</p>}
-      {!speech && <p>Speech playback is unavailable in this browser.</p>}
-      {(description || answer) && speech && (
-        <div>
-          <button type="button" onClick={() => speak()} disabled={speaking || voice.phase !== 'idle'}>{answer ? 'Speak Answer' : 'Speak Description'}</button>{' '}
-          <button type="button" onClick={() => {
-            stopSpeech();
-            setSpeechMessage('Playback stopped.');
-          }} disabled={!speaking}>Stop</button>{' '}
-          <button type="button" onClick={() => speak()} disabled={!hasSpoken || voice.phase !== 'idle'}>Replay</button>
-        </div>
-      )}
-      <p role="status">{speechMessage}</p>
-    </section>
+        {answer && <p className="response-text" dir="auto" lang={answerLanguage}>{answer}</p>}
+        {description && <p className="response-text" dir="auto">{description}</p>}
+        {!hasResponse && !uploadMessage && <p className="empty-state">Your image descriptions and answers will appear here.</p>}
+        {!speech && <p className="field-note">Speech playback is unavailable in this browser.</p>}
+        {hasResponse && speech && (
+          <div className="speech-controls">
+            <button className="button button--primary" type="button" onClick={() => speak()}
+              disabled={speaking || voice.phase !== 'idle'}>{answer ? 'Speak Answer' : 'Speak Description'}</button>
+            <button className="button button--quiet" type="button" onClick={() => {
+              stopSpeech();
+              setSpeechMessage('Playback stopped.');
+            }} disabled={!speaking}>Stop</button>
+            <button className="button button--quiet" type="button" onClick={() => speak()}
+              disabled={!hasSpoken || voice.phase !== 'idle'}>Replay</button>
+          </div>
+        )}
+        <p className="field-note speech-status" role="status">{speechMessage}</p>
+      </section>
+    </div>
   );
 }
