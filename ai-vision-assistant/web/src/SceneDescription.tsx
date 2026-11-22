@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useMicrophone } from './useMicrophone';
+import { getMemorySession, memoryHeaders, MemoryPanel } from './MemoryPanel';
+import type { MemoryQuery } from './MemoryPanel';
 
 type FrameResponse = {
   status?: string;
@@ -9,6 +11,9 @@ type FrameResponse = {
   answer?: string | null;
   tts_text?: string | null;
   detail?: string;
+  quality?: { reasons?: string[] } | null;
+  storage_reason?: string;
+  storage_status?: string;
 };
 
 export function SceneDescription({ apiUrl }: { apiUrl: string }) {
@@ -20,6 +25,10 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
   const [answerLanguage, setAnswerLanguage] = useState('en');
   const [language, setLanguage] = useState('auto');
   const [question, setQuestion] = useState('');
+  const [memorySession, setMemorySession] = useState('');
+  const [memoryRevision, setMemoryRevision] = useState(0);
+  const [answerSource, setAnswerSource] = useState<string | null>(null);
+  const [uncertainty, setUncertainty] = useState('');
   const [voiceMessage, setVoiceMessage] = useState('');
   const voice = useMicrophone(transcribe);
   const [uploadMessage, setUploadMessage] = useState('');
@@ -41,6 +50,16 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
     setPreview({ file, url });
     return () => URL.revokeObjectURL(url);
   }, [file]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(apiUrl + '/memory/status', { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(config => {
+        if (config?.enabled && !controller.signal.aborted) setMemorySession(getMemorySession());
+      }).catch(() => { /* The existing upload flow also works without multimedia memory. */ });
+    return () => controller.abort();
+  }, [apiUrl]);
 
   useEffect(() => () => {
     request.current?.abort();
@@ -94,21 +113,18 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
     const body = new FormData();
     body.append('file', audio, 'recording');
     body.append('language', language);
-    let spokenQuestion = '';
-    let detectedLanguage = 'en';
     try {
       const response = await fetch(apiUrl + '/transcribe', {
         method: 'POST', body, signal: controller.signal,
       });
-      const result = await response.json();
+      const result = await response.json().catch(() => ({}));
       if (!response.ok) {
         setVoiceMessage(responseError(result, response.status));
         return;
       }
-      spokenQuestion = typeof result.text === 'string' ? result.text.trim() : '';
-      detectedLanguage = result.language === 'ar' ? 'ar' : 'en';
+      const spokenQuestion = typeof result.text === 'string' ? result.text.trim() : '';
       if (!spokenQuestion) {
-        setVoiceMessage('No speech was recognized. Try again.');
+        setVoiceMessage('I couldn’t understand that recording. Please repeat or type your question.');
         return;
       }
       setQuestion(spokenQuestion);
@@ -119,15 +135,63 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
         setVoiceMessage('Stop command recognized.');
         return;
       }
-      setVoiceMessage(file ? 'Question transcribed.' : 'Question transcribed. Select an image to ask it.');
+      setVoiceMessage('Review or edit your transcript, then choose Ask Question.');
     } catch {
       if (!controller.signal.aborted) setVoiceMessage('Transcription failed. Check the backend and try again.');
       return;
     } finally {
       if (request.current === controller) request.current = null;
     }
-    if (file && !controller.signal.aborted) {
-      await requestImage(spokenQuestion, detectedLanguage, true);
+    // The question form is the only action that sends the transcript for an answer.
+  }
+
+  function questionLanguage(text: string) {
+    if (language !== 'auto') return language;
+    return /\p{Script=Arabic}/u.test(text) ? 'ar' : 'en';
+  }
+
+  async function askHistory(query: MemoryQuery) {
+    if (!memorySession || request.current || voice.phase !== 'idle') return;
+    const controller = new AbortController();
+    request.current = controller;
+    const lang = questionLanguage(query.question);
+    stopSpeech();
+    setHasSpoken(false);
+    setSpeechMessage('');
+    setAnswer('');
+    setDescription('');
+    setUncertainty('');
+    setAnswerSource(null);
+    setLoading(true);
+    setUploadMessage('Searching stored frames…');
+    try {
+      const response = await fetch(apiUrl + '/memory/ask', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { ...memoryHeaders(memorySession), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...query, language: lang }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setUploadMessage(responseError(result, response.status));
+      } else if (result.status === 'not_found' || result.status === 'insufficient') {
+        setUncertainty(result.answer);
+        setUploadMessage(result.status === 'not_found'
+          ? 'No relevant stored frame found.' : 'The stored image cannot answer this question.');
+      } else if (result.status === 'answered' && result.tts_text && result.source?.observed_at) {
+        setAnswer(result.tts_text);
+        setAnswerLanguage(lang);
+        setAnswerSource(result.source.observed_at);
+        setUploadMessage(result.history_saved ? 'Historical answer ready.' : 'Answer ready. History could not be saved.');
+        setMemoryRevision(value => value + 1);
+      } else {
+        setUploadMessage('No usable answer was returned for the stored image.');
+      }
+    } catch {
+      if (!controller.signal.aborted) setUploadMessage('Could not reach the multimedia memory service.');
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
 
@@ -136,7 +200,7 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
     void requestImage();
   }
 
-  async function requestImage(asked?: string, lang = 'en', readAnswer = false) {
+  async function requestImage(asked?: string, lang = 'en') {
     if (!file || request.current) return;
     if (asked !== undefined && (!asked.trim() || asked.trim().length > 500)) {
       setUploadMessage('Enter a question of 1 to 500 characters.');
@@ -147,6 +211,8 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
     setHasSpoken(false);
     setDescription('');
     setAnswer('');
+    setUncertainty('');
+    setAnswerSource(null);
     setSpeechMessage('');
 
     if (file.size === 0 || file.size > 10 * 1024 * 1024) {
@@ -168,10 +234,11 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
     try {
       const response = await fetch(apiUrl + '/frames', {
         method: 'POST',
+        headers: memorySession && !asked ? memoryHeaders(memorySession) : undefined,
         body,
         signal: controller.signal,
       });
-      const result = await response.json() as FrameResponse;
+      const result = await response.json().catch(() => ({})) as FrameResponse;
       if (!response.ok) {
         setUploadMessage(typeof result.detail === 'string'
           ? result.detail
@@ -179,12 +246,15 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
         return;
       }
 
+      if (memorySession && !asked && result.storage_status === 'saved') {
+        setMemoryRevision(value => value + 1);
+      }
       const text = result.tts_text?.trim();
       if (asked && result.scene_status === 'generated' && text && result.answer) {
         setAnswer(text);
         setAnswerLanguage(lang);
         setUploadMessage('Answer ready.');
-        if (readAnswer) speak(text, lang);
+        // The answer is available to the existing playback controls.
       } else if (asked && result.scene_error?.type.endsWith('Timeout')) {
         setUploadMessage('Qwen timed out. Try a smaller image or a shorter question.');
       } else if (asked && result.scene_error?.type === 'MemoryError') {
@@ -197,7 +267,17 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
         setDescription(text);
         setUploadMessage('Description ready.');
       } else if (result.status === 'skipped') {
-        setUploadMessage('Image did not pass the quality checks. Try a clear, well-lit image.');
+        const reasons = result.quality?.reasons ?? [];
+        if (reasons.includes('duplicate')) {
+          setUploadMessage('This frame matches the last stored image. No duplicate was saved.');
+        } else {
+          const details = reasons.map(reason => ({ blurry: 'blurry', too_dark: 'too dark', too_bright: 'too bright' })[reason] || reason);
+          setUploadMessage(details.length
+            ? 'Image skipped (' + details.join(', ') + '). Try a clear, well-lit image.'
+            : 'Image did not pass the quality checks. Try a clear, well-lit image.');
+        }
+      } else if (result.storage_reason === 'no_visual_evidence') {
+        setUploadMessage('There was not enough visual information to save this image.');
       } else if (result.status === 'processed' && result.scene_status === 'disabled') {
         setUploadMessage('Scene descriptions are disabled on the backend.');
       } else {
@@ -261,8 +341,7 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
         </header>
         <form className="card-form" onSubmit={event => {
           event.preventDefault();
-          const questionLanguage = /\p{Script=Arabic}/u.test(question) ? 'ar' : 'en';
-          void requestImage(question, language === 'auto' ? questionLanguage : language);
+          void requestImage(question, questionLanguage(question));
         }}>
           <div className="voice-settings">
             <div className="field">
@@ -283,6 +362,7 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
                     stopSpeech();
                     setSpeechMessage('');
                     setVoiceMessage('');
+                    setQuestion('');
                     void voice.start();
                   }
                 }}>
@@ -319,7 +399,10 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
         <p role="status" className={`response-status${hasResponse ? ' response-status--success' : uploadMessage && !loading ? ' response-status--error' : ''}`}>
           {loading && <span className="spinner" aria-hidden="true" />}{uploadMessage}
         </p>
+        {answerSource && <p className="field-note memory-source">Stored frame <time dateTime={answerSource}>
+          {new Date(answerSource).toLocaleString()}</time></p>}
         {answer && <p className="response-text" dir="auto" lang={answerLanguage}>{answer}</p>}
+        {uncertainty && <p className="response-text" dir="auto">{uncertainty}</p>}
         {description && <p className="response-text" dir="auto">{description}</p>}
         {!hasResponse && !uploadMessage && <p className="empty-state">Your image descriptions and answers will appear here.</p>}
         {!speech && <p className="field-note">Speech playback is unavailable in this browser.</p>}
@@ -337,6 +420,8 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
         )}
         <p className="field-note speech-status" role="status">{speechMessage}</p>
       </section>
+      {memorySession && <MemoryPanel apiUrl={apiUrl} session={memorySession} revision={memoryRevision}
+        question={question} busy={controlsBusy} onAsk={askHistory} />}
     </div>
   );
 }
