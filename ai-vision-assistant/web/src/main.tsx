@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { SceneDescription } from './SceneDescription';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 
@@ -12,7 +13,7 @@ function Dashboard() {
       .then((data) => setStatus(data.status === 'ok' ? 'Connected' : 'Unexpected response'))
       .catch(() => setStatus('Offline — start the backend'));
   }, []);
-  return <main><h1>AI Vision Assistant</h1><Observations /><p>Development dashboard — initial setup</p><section><strong>Backend:</strong> {status}</section><p>Live stream, frames and questions will be added later.</p></main>;
+  return <main><h1>AI Vision Assistant</h1><SceneDescription apiUrl={API_URL} /><Observations /><p>Development dashboard — initial setup</p><section><strong>Backend:</strong> {status}</section></main>;
 }
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode><Dashboard /></React.StrictMode>);
