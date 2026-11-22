@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "AI Vision Assistant",
+    "slug": "ai-vision-assistant",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Connect to your AI Vision server on the same Wi-Fi network.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Take a photo to describe your surroundings.",
+          "photosPermission": "Choose a photo to describe or read.",
+          "microphonePermission": false
+        }
+      ],
+      "expo-status-bar",
+      "expo-font"
+    ]
+  }
+}
