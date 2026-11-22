@@ -14,6 +14,8 @@ def process_image(
     min_brightness: float = 40.0,
     max_brightness: float = 220.0,
     duplicate_difference: int = 5,
+    question: str | None = None,
+    language: str = "en",
 ) -> dict:
     """Filter encoded image bytes, then run the existing CPU YOLO and EasyOCR stages.
 
@@ -33,6 +35,8 @@ def process_image(
     result = {"status": "error", "quality": None, "objects": [], "text": [], "errors": [],
               "scene_description": None, "tts_text": None,
               "scene_status": "skipped" if vlm_enabled else "disabled", "scene_error": None}
+    if question is not None:
+        result["answer"] = None
     try:
         if not image_bytes:
             raise ValueError("Image data is empty")
@@ -63,10 +67,15 @@ def process_image(
             result["errors"].append({"stage": stage, "type": type(exc).__name__, "message": str(exc)})
     failures = len(result["errors"])
     result["status"] = "processed" if failures == 0 else "partial" if failures == 1 else "error"
-    if vlm_enabled and result["status"] == "processed":
+    if vlm_enabled and (result["status"] == "processed" or question is not None):
         try:
-            description = describe_scene(image_bytes, objects=result["objects"], text=result["text"])
-            result.update(scene_description=description, tts_text=description, scene_status="generated")
+            evidence = {"objects": result["objects"], "text": result["text"]}
+            if question is not None:
+                answer = describe_scene(image_bytes, **evidence, question=question, language=language)
+                result.update(answer=answer, tts_text=answer, scene_status="generated")
+            else:
+                description = describe_scene(image_bytes, **evidence)
+                result.update(scene_description=description, tts_text=description, scene_status="generated")
         except Exception as exc:
             # An optional VLM failure must not discard successfully processed evidence.
             result["scene_status"] = "error"

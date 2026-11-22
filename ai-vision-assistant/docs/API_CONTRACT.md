@@ -10,6 +10,38 @@
   nonempty, at most 10 MiB. Decode/format verification precedes inference.
   Invalid type/data returns 400; oversized uploads return 413 as before.
 
+## Speech and image questions
+
+- `POST /transcribe` accepts multipart audio in `file` and a `language` field
+  (`auto`, `en`, or `ar`). WebM, MP4, Ogg, and WAV are supported up to
+  5 MiB and 30 seconds. The response contains `text` and `language`. Silence
+  returns empty text. A local model must be provisioned before using the endpoint.
+- `POST /frames` accepts an optional `question` (1–500 characters) and
+  answer `language` (`en` or `ar`, default English). In question mode
+  Qwen uses the original image and available YOLO/OCR evidence and returns its
+  `answer` and `tts_text`. Questions and answers are transient. Image-only
+  uploads still produce scene descriptions and follow the original history rules.
+- One inference request runs at a time per backend process. A concurrent request
+  receives HTTP 503. Whisper is loaded on demand and released after transcription.
+
+To provision speech from `backend` using the existing virtual environment:
+
+```powershell
+../.venv/Scripts/python.exe -m pip install -r requirements-speech.txt
+../.venv/Scripts/python.exe -c "from faster_whisper.utils import download_model; download_model('small')"
+```
+
+The model is cached outside the repository and inference loads locally with CPU
+INT8. Use a single backend worker on the development machine. For the dashboard,
+enable Qwen, select an image, choose a speech language, and click **Start
+Listening**. Ask a question and click **Stop Listening** to send it. You can also
+type or edit a question and click **Ask Question**. For mobile testing, serve the
+dashboard over HTTPS with a reachable API and a matching CORS origin. Use
+**Speak Answer** if the browser blocks automatic playback. Arabic playback depends
+on the voices available on the device. Explicit multilingual voice selection
+and switching are future TTS improvements. Transcription works independently of
+browser voice availability.
+
 ## Upload response
 
 The existing `filename`, `format`, `width`, `height` fields remain top-level.

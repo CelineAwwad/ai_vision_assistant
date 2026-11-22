@@ -1,1 +1,8 @@
 :root{font-family:system-ui,Arial,sans-serif;color:#172233;background:#f6f8fb}body{margin:0}main{max-width:720px;margin:12vh auto;padding:24px}h1{margin-bottom:6px}section{padding:20px;background:white;border:1px solid #dfe5ee;border-radius:10px;margin:24px 0}
+
+#image-question {
+  box-sizing: border-box;
+  display: block;
+  margin-top: 0.25rem;
+  width: 100%;
+}

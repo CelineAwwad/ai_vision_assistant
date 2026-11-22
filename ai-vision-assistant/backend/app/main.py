@@ -1,5 +1,7 @@
 """Minimal backend; additional features will be implemented incrementally."""
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from threading import Lock
+
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from PIL import Image, UnidentifiedImageError
 from io import BytesIO
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,6 +11,7 @@ from app.pipeline import process_image
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
+from app.transcription import InvalidAudio, transcribe_recording
 
 app = FastAPI(title="AI Vision Assistant API", version="0.1.0")
 
@@ -47,8 +50,55 @@ def get_observations():
 
 
 
+_inference_lock = Lock()
+
+
+def run_inference(work, *args, **kwargs):
+    if not _inference_lock.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Inference is busy. Try again shortly.")
+    try:
+        return work(*args, **kwargs)
+    finally:
+        _inference_lock.release()
+
+
+@app.post("/transcribe")
+async def transcribe(file: UploadFile = File(...), language: str = Form("auto")):
+    if language not in {"auto", "en", "ar"}:
+        raise HTTPException(status_code=400, detail="Choose automatic, English, or Arabic.")
+    media = (file.content_type or "").split(";", 1)[0].lower()
+    if media not in {"audio/webm", "audio/ogg", "audio/mp4", "audio/wav", "audio/x-wav",
+                     "video/webm", "video/mp4", "application/ogg"}:
+        raise HTTPException(status_code=415, detail="Use WebM, Ogg, MP4, or WAV audio.")
+    maximum = 5 * 1024 * 1024
+    audio = await file.read(maximum + 1)
+    if len(audio) > maximum:
+        raise HTTPException(status_code=413, detail="Audio exceeds 5 MiB.")
+    if not audio:
+        raise HTTPException(status_code=400, detail="No audio was recorded.")
+    try:
+        return await run_in_threadpool(run_inference, transcribe_recording, audio, language)
+    except HTTPException:
+        raise
+    except InvalidAudio as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except MemoryError as exc:
+        raise HTTPException(status_code=503, detail="Not enough available RAM for speech recognition.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Transcription is unavailable. Check the local Whisper setup.") from exc
+
+
 @app.post("/frames")
-async def upload_frame(file: UploadFile = File(...)):
+async def upload_frame(
+    file: UploadFile = File(...), question: str | None = Form(None),
+    language: str = Form("en"),
+):
+    if question is not None:
+        question = question.strip()
+        if not question or len(question) > 500:
+            raise HTTPException(status_code=400, detail="Enter a question of 1 to 500 characters.")
+        if language not in {"en", "ar"}:
+            raise HTTPException(status_code=400, detail="Choose English or Arabic for the answer.")
     # Step 1: Check the file type
     if file.content_type not in ["image/jpeg", "image/png"]:
         raise HTTPException(
@@ -92,7 +142,8 @@ async def upload_frame(file: UploadFile = File(...)):
         )
 
     # Preserve the existing metadata fields; pipeline/storage fields are additive.
-    processing = await run_in_threadpool(process_image, contents)
+    options = {} if question is None else {"question": question, "language": language}
+    processing = await run_in_threadpool(run_inference, process_image, contents, **options)
     response = {
         "filename": file.filename,
         "format": image_format,
@@ -102,7 +153,8 @@ async def upload_frame(file: UploadFile = File(...)):
         "storage_status": "not_saved",
         "observation": None,
     }
-    if processing["status"] != "processed":
+    # Question answers are transient; the existing history stores observations.
+    if question is not None or processing["status"] != "processed":
         return response
 
     # Keep OCR separate in the response; retain it as labeled verbatim text
