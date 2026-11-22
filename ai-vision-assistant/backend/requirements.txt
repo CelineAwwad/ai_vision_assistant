@@ -9,5 +9,6 @@ pytest
 httpx
 opencv-python
 numpy
+easyocr
 ultralytics
 sentence-transformers
