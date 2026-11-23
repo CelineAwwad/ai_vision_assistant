@@ -63,6 +63,23 @@ def test_transcription_rejects_requests_during_vision_inference():
     transcribe.assert_not_called()
 
 
+def test_whisper_allocator_error_is_reported_as_low_memory():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import numpy as np
+
+    fixture = SimpleNamespace(WhisperModel=Mock(side_effect=RuntimeError(
+        "mkl_malloc: failed to allocate memory")))
+    with (
+        patch.dict("sys.modules", {"faster_whisper": fixture}),
+        patch("app.transcription.decode_recording", return_value=np.ones(100)),
+        patch("app.transcription.available_memory_bytes", return_value=None),
+    ):
+        response = client.post("/transcribe", files={"file": ("clip", b"audio", "audio/mp4")})
+    assert response.status_code == 503
+    assert "RAM" in response.json()["detail"]
+
+
 def test_question_uses_original_image_with_available_evidence(monkeypatch):
     monkeypatch.setenv("VLM_ENABLED", "true")
     detected = [{"label": "chair", "box": [1, 2, 3, 4]}]

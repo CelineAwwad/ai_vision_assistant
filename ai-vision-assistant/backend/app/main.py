@@ -1,4 +1,6 @@
 """Minimal backend; additional features will be implemented incrementally."""
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from PIL import Image, UnidentifiedImageError
 from io import BytesIO
@@ -10,11 +12,20 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from app.transcription import InvalidAudio, transcribe_recording
-from app import memory
+from app import live, memory
 from app.inference import inference_lock as _inference_lock, run_inference
 
-app = FastAPI(title="AI Vision Assistant API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        yield
+    finally:
+        await live.shutdown()
+
+
+app = FastAPI(title="AI Vision Assistant API", version="0.1.0", lifespan=lifespan)
 app.include_router(memory.router)
+app.include_router(live.router)
 
 # Local web development only. Restrict origins when deployed.
 app.add_middleware(
@@ -57,7 +68,7 @@ async def transcribe(file: UploadFile = File(...), language: str = Form("auto"))
         raise HTTPException(status_code=400, detail="Choose automatic, English, or Arabic.")
     media = (file.content_type or "").split(";", 1)[0].lower()
     if media not in {"audio/webm", "audio/ogg", "audio/mp4", "audio/wav", "audio/x-wav",
-                     "video/webm", "video/mp4", "application/ogg"}:
+                     "video/webm", "video/mp4", "application/ogg", "audio/m4a", "audio/x-m4a"}:
         raise HTTPException(status_code=415, detail="Use WebM, Ogg, MP4, or WAV audio.")
     maximum = 5 * 1024 * 1024
     audio = await file.read(maximum + 1)

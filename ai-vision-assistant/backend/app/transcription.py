@@ -51,11 +51,17 @@ def transcribe_recording(audio: bytes, language: str) -> dict:
     from faster_whisper import WhisperModel
 
     # Release the model at the end of the request before the vision pipeline runs.
-    model = WhisperModel("small", device="cpu", compute_type="int8",
-                         cpu_threads=4, local_files_only=True)
-    segments, info = model.transcribe(
-        samples, language=None if language == "auto" else language,
-        beam_size=3, vad_filter=True, condition_on_previous_text=False,
-    )
-    transcript = " ".join(segment.text.strip() for segment in segments).strip()
+    try:
+        model = WhisperModel("small", device="cpu", compute_type="int8",
+                             cpu_threads=4, local_files_only=True)
+        segments, info = model.transcribe(
+            samples, language=None if language == "auto" else language,
+            beam_size=3, vad_filter=True, condition_on_previous_text=False,
+        )
+        transcript = " ".join(segment.text.strip() for segment in segments).strip()
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        if "failed to allocate memory" in message or "out of memory" in message:
+            raise MemoryError("Insufficient available RAM for transcription.") from exc
+        raise
     return {"text": transcript, "language": info.language if transcript else None}
