@@ -2,8 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import { SceneDescription } from './SceneDescription';
+import { LiveCamera } from './LiveCamera';
+import { CameraPublisher } from './CameraPublisher';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+const API_URL = import.meta.env.VITE_API_URL
+  || (window.location.protocol === 'https:' ? '/api' : 'http://127.0.0.1:8000');
 
 function Dashboard() {
   const [status, setStatus] = useState('Checking…');
@@ -61,6 +64,7 @@ function Dashboard() {
             <div className="hero-art__tile"><span className="hero-art__focus"><i /></span></div>
           </div>
         </header>
+        <LiveCamera apiUrl={API_URL} />
         <SceneDescription apiUrl={API_URL} />
         <Observations />
       </main>
@@ -68,7 +72,12 @@ function Dashboard() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><Dashboard /></React.StrictMode>);
+const publisherPage = window.location.pathname.replace(/\/$/, '') === '/live-camera';
+createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    {publisherPage ? <CameraPublisher apiUrl={API_URL} /> : <Dashboard />}
+  </React.StrictMode>,
+);
 
 function Observations() {
   const [observations, setObservations] = React.useState<
@@ -76,8 +85,8 @@ function Observations() {
   >([]);
 
   React.useEffect(() => {
-    fetch("http://127.0.0.1:8000/observations")
-      .then((response) => response.json())
+    fetch(API_URL + '/observations')
+      .then(response => response.ok ? response.json() : [])
       .then((data) => setObservations(data))
       .catch((error) => console.error("Failed to load observations:", error));
   }, []);

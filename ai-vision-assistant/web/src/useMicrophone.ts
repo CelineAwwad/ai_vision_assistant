@@ -19,6 +19,16 @@ export function useMicrophone(onRecording: (audio: Blob) => Promise<void>) {
     }
   }, []);
 
+  function cancel() {
+    const session = active.current;
+    active.current = null;
+    if (session) {
+      window.clearTimeout(session.timer);
+      session.stream?.getTracks().forEach(track => track.stop());
+    }
+    setPhase('idle');
+  }
+
   function stop() {
     const recorder = active.current?.recorder;
     if (recorder?.state === 'recording') {
@@ -96,5 +106,5 @@ export function useMicrophone(onRecording: (audio: Blob) => Promise<void>) {
     }
   }
 
-  return { phase, error, supported, start, stop };
+  return { phase, error, supported, start, stop, cancel };
 }
