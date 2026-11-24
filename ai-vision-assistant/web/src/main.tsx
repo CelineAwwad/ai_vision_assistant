@@ -1,83 +1,106 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { SceneDescription } from './SceneDescription';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 
 function Dashboard() {
   const [status, setStatus] = useState('Checking…');
   useEffect(() => {
-    fetch(`${API_URL}/health`)
-      .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-      .then((data) => setStatus(data.status === 'ok' ? 'Connected' : 'Unexpected response'))
-      .catch(() => setStatus('Offline — start the backend'));
+    const controller = new AbortController();
+    let nextCheck: number | undefined;
+    async function checkBackend() {
+      try {
+        const response = await fetch(`${API_URL}/health`, { signal: controller.signal });
+        if (!response.ok) throw new Error('Health check failed');
+        const data = await response.json();
+        if (!controller.signal.aborted) setStatus(data.status === 'ok' ? 'Connected' : 'Unexpected response');
+      } catch {
+        if (!controller.signal.aborted) setStatus('Offline — start the backend');
+      } finally {
+        if (!controller.signal.aborted) nextCheck = window.setTimeout(checkBackend, 15_000);
+      }
+    }
+    void checkBackend();
+    return () => {
+      controller.abort();
+      window.clearTimeout(nextCheck);
+    };
   }, []);
 
-return (
-  <div className="dashboard-layout">
-    <aside className="sidebar">
-      <h2>AI Vision</h2>
-      <p>Assistant Dashboard</p>
+  const connection = status === 'Connected' ? 'online' : status === 'Checking…' ? 'checking' : 'offline';
 
-      <nav aria-label="Dashboard sections">
-        <a href="#overview">Overview</a>
-        <a href="#observations">Observations</a>
-        <a href="#frames">Frames</a>
-        <a href="#search">AI Search</a>
-      </nav>
-    </aside>
-
-    <main className="dashboard-main">
-      <header id="overview">
-        <h1>AI Vision Assistant</h1>
-        <p>Monitor visual observations and search detected objects.</p>
-        <p><strong>Backend:</strong> {status}</p>
+  return (
+    <>
+      <a className="skip-link" href="#workspace">Skip to workspace</a>
+      <header className="topbar">
+        <div className="topbar__inner">
+          <nav className="navigation" aria-label="Dashboard">
+            <a className="navigation__workspace" href="#workspace">
+              <span className="brand-mark" aria-hidden="true"><i /></span>
+              Workspace
+            </a>
+            <a href="#observations">Observations</a>
+            <a href="#frames">Frames</a>
+            <a href="#search">Search</a>
+          </nav>
+          <p className={`connection connection--${connection}`} role="status">
+            <span aria-hidden="true" /> <strong>Backend</strong> {status}
+          </p>
+        </div>
       </header>
-<div id="camera">
-  <CameraView />
-</div>
-      <div id="observations">
+      <main id="workspace" className="dashboard">
+        <header className="hero">
+          <div className="hero__copy">
+            <h1>AI Vision Assistant</h1>
+            <p>Explore an image, ask questions by typing or speaking, and listen to the answers.</p>
+          </div>
+          <div className="hero-art" aria-hidden="true">
+            <span className="hero-art__orbit hero-art__orbit--outer" />
+            <span className="hero-art__orbit hero-art__orbit--inner" />
+            <span className="hero-art__dot" />
+            <div className="hero-art__tile"><span className="hero-art__focus"><i /></span></div>
+          </div>
+        </header>
+        <SceneDescription apiUrl={API_URL} />
         <Observations />
-      </div>
-
-      <div id="frames">
         <Frames />
-      </div>
-
-      <div id="search">
         <SemanticSearch />
-      </div>
-    </main>
-  </div>
-);
+        <ObjectSearch />
+      </main>
+    </>
+  );
 }
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode><Dashboard /></React.StrictMode>);
+
 function Observations() {
   const [observations, setObservations] = React.useState<
     { id: number; description: string; observed_at: string }[]
   >([]);
 
   React.useEffect(() => {
-    fetch("http://127.0.0.1:8000/observations")
+    fetch(`${API_URL}/observations`)
       .then((response) => response.json())
       .then((data) => setObservations(data))
       .catch((error) => console.error("Failed to load observations:", error));
   }, []);
 
   return (
-    <section>
-      <h2>Recent Observations</h2>
-
+    <section className="card history" id="observations" aria-labelledby="observations-heading">
+      <header className="card-heading">
+        <span className="icon-tile" aria-hidden="true"><i className="glyph glyph--history" /></span>
+        <h2 id="observations-heading">Recent Observations</h2>
+      </header>
       {observations.length === 0 ? (
-        <p>No observations found.</p>
+        <p className="empty-state">No observations found.</p>
       ) : (
-        <ul>
+        <ul className="history-list">
           {observations.map((observation) => (
             <li key={observation.id}>
-              <strong>{observation.description}</strong>
-              <br />
-              <small>{new Date(observation.observed_at).toLocaleString()}</small>
+              <time dateTime={observation.observed_at}>{new Date(observation.observed_at).toLocaleString()}</time>
+              <p dir="auto">{observation.description}</p>
             </li>
           ))}
         </ul>
@@ -113,7 +136,7 @@ function Frames() {
   }, []);
 
   return (
-    <section>
+    <section className="card history" id="frames">
       <h2>Recent Frames</h2>
 
       {error && <p>{error}</p>}
@@ -122,7 +145,7 @@ function Frames() {
         <p>No frames found.</p>
       )}
 
-      <ul>
+      <ul className="history-list">
         {frames.map((frame) => (
           <li key={frame.id}>
             <strong>{frame.filename}</strong>
@@ -178,10 +201,10 @@ function SemanticSearch() {
   }
 
   return (
-    <section>
+    <section className="card history" id="search">
       <h2>Semantic Search</h2>
 
-      <form onSubmit={(event) => {
+      <form className="memory-form" onSubmit={(event) => {
         event.preventDefault();
         handleSearch();
       }}>
@@ -189,6 +212,7 @@ function SemanticSearch() {
           type="text"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          aria-label="Semantic search query"
           placeholder="e.g. person standing"
         />
         <button type="submit" disabled={loading}>
@@ -198,7 +222,7 @@ function SemanticSearch() {
 
       {error && <p>{error}</p>}
 
-      <ul>
+      <ul className="history-list">
         {results.map((frame) => (
           <li key={frame.id}>
             <strong>{frame.filename}</strong>
@@ -245,10 +269,10 @@ function ObjectSearch() {
   }
 
   return (
-    <section>
+    <section className="card history" id="object-search">
       <h2>Search by Object</h2>
 
-      <form onSubmit={(event) => {
+      <form className="memory-form" onSubmit={(event) => {
         event.preventDefault();
         handleSearch();
       }}>
@@ -256,6 +280,7 @@ function ObjectSearch() {
           type="text"
           value={objectName}
           onChange={(event) => setObjectName(event.target.value)}
+          aria-label="Object label"
           placeholder="e.g. person"
         />
         <button type="submit" disabled={loading}>
@@ -265,7 +290,7 @@ function ObjectSearch() {
 
       {error && <p>{error}</p>}
 
-      <ul>
+      <ul className="history-list">
         {results.map((frame) => (
           <li key={frame.id}>
             <strong>{frame.filename}</strong>
@@ -273,20 +298,6 @@ function ObjectSearch() {
           </li>
         ))}
       </ul>
-    </section>
-  );
-}
-
-
-function CameraView() {
-  return (
-    <section>
-      <h2>Camera View</h2>
-
-      <div className="camera-placeholder">
-        <p>Camera stream not connected yet</p>
-        <small>Live camera integration coming later</small>
-      </div>
     </section>
   );
 }

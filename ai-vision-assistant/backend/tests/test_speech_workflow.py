@@ -1,0 +1,98 @@
+import wave
+from io import BytesIO
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import _inference_lock, app
+from app.pipeline import process_image
+from app.transcription import InvalidAudio
+
+client = TestClient(app)
+
+
+@pytest.mark.parametrize(
+    ("audio", "media", "language", "expected"),
+    [
+        (b"", "audio/webm", "en", 400),
+        (b"audio", "text/plain", "en", 415),
+        (b"audio", "audio/mp4", "fr", 400),
+        (b"audio", "audio/ogg", "ar", 422),
+    ],
+)
+def test_invalid_recordings(audio, media, language, expected):
+    with patch("app.main.transcribe_recording", side_effect=InvalidAudio("Bad audio")):
+        response = client.post("/transcribe", files={"file": ("clip", audio, media)},
+                               data={"language": language})
+    assert response.status_code == expected
+
+
+def test_audio_language_and_transcript():
+    result = {"text": "ما لون الباب؟", "language": "ar"}
+    with patch("app.main.transcribe_recording", return_value=result) as transcribe:
+        response = client.post("/transcribe", files={"file": ("clip", b"audio", "audio/mp4")},
+                               data={"language": "ar"})
+    assert response.json() == result
+    transcribe.assert_called_once_with(b"audio", "ar")
+
+
+def test_digital_silence_requires_no_model():
+    pytest.importorskip("av")
+    clip = BytesIO()
+    with wave.open(clip, "wb") as audio:
+        audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        audio.writeframes(bytes(32000))
+    response = client.post("/transcribe", files={"file": ("silence.wav", clip.getvalue(), "audio/wav")})
+    assert response.status_code == 200
+    assert response.json() == {"text": "", "language": None}
+
+
+def test_transcription_memory_error():
+    with patch("app.main.transcribe_recording", side_effect=MemoryError):
+        response = client.post("/transcribe", files={"file": ("clip", b"audio", "audio/webm")})
+    assert response.status_code == 503
+    assert "RAM" in response.json()["detail"]
+
+
+def test_transcription_rejects_requests_during_vision_inference():
+    with _inference_lock, patch("app.main.transcribe_recording") as transcribe:
+        response = client.post("/transcribe", files={"file": ("clip", b"audio", "audio/webm")})
+    assert response.status_code == 503
+    assert "busy" in response.json()["detail"]
+    transcribe.assert_not_called()
+
+
+def test_question_uses_original_image_with_available_evidence(monkeypatch):
+    monkeypatch.setenv("VLM_ENABLED", "true")
+    detected = [{"label": "chair", "box": [1, 2, 3, 4]}]
+    with (
+        patch("app.pipeline.evaluate_frame", return_value={"should_process": True}),
+        patch("app.pipeline.detect_objects", return_value=detected),
+        patch("app.pipeline.extract_text", side_effect=RuntimeError),
+        patch("app.pipeline.describe_scene", return_value="A chair.") as ask,
+    ):
+        result = process_image(b"original", question="What is beside the door?")
+    ask.assert_called_once_with(b"original", objects=detected, text=[],
+                                question="What is beside the door?", language="en")
+    assert result["status"] == "partial"
+    assert result["answer"] == result["tts_text"] == "A chair."
+    assert result["scene_description"] is None
+
+
+def test_question_answer_does_not_create_history():
+    from PIL import Image
+
+    image = BytesIO()
+    Image.new("RGB", (32, 32)).save(image, format="PNG")
+    result = {"status": "processed", "answer": "Blue.", "tts_text": "Blue."}
+    with (
+        patch("app.main.process_image", return_value=result) as pipeline,
+        patch("app.main.save_processed_frame") as save,
+    ):
+        response = client.post("/frames", files={"file": ("image.png", image.getvalue(), "image/png")},
+                               data={"question": "What color is the door?", "language": "en"})
+    pipeline.assert_called_once_with(image.getvalue(), question="What color is the door?", language="en")
+    save.assert_not_called()
+    assert response.json()["storage_status"] == "not_saved"
+    assert response.json()["tts_text"] == "Blue."

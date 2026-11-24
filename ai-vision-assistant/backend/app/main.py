@@ -1,5 +1,5 @@
 """Minimal backend; additional features will be implemented incrementally."""
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from PIL import Image, UnidentifiedImageError
 from io import BytesIO
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,15 +12,19 @@ from app.pipeline import process_image
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
+from app.transcription import InvalidAudio, transcribe_recording
+from app import memory
+from app.inference import inference_lock as _inference_lock, run_inference
 
 app = FastAPI(title="AI Vision Assistant API", version="0.1.0")
+app.include_router(memory.router)
 
 # Local web development only. Restrict origins when deployed.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -81,8 +85,49 @@ def save_processed_frame(filename, image_format, width, height, processing, ocr_
     return frame_id, observation
 
 
+@app.post("/transcribe")
+async def transcribe(file: UploadFile = File(...), language: str = Form("auto")):
+    if language not in {"auto", "en", "ar"}:
+        raise HTTPException(status_code=400, detail="Choose automatic, English, or Arabic.")
+    media = (file.content_type or "").split(";", 1)[0].lower()
+    if media not in {"audio/webm", "audio/ogg", "audio/mp4", "audio/wav", "audio/x-wav",
+                     "video/webm", "video/mp4", "application/ogg"}:
+        raise HTTPException(status_code=415, detail="Use WebM, Ogg, MP4, or WAV audio.")
+    maximum = 5 * 1024 * 1024
+    audio = await file.read(maximum + 1)
+    if len(audio) > maximum:
+        raise HTTPException(status_code=413, detail="Audio exceeds 5 MiB.")
+    if not audio:
+        raise HTTPException(status_code=400, detail="No audio was recorded.")
+    try:
+        return await run_in_threadpool(run_inference, transcribe_recording, audio, language)
+    except HTTPException:
+        raise
+    except InvalidAudio as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except MemoryError as exc:
+        raise HTTPException(status_code=503, detail="Not enough available RAM for speech recognition.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Transcription is unavailable. Check the local Whisper setup.") from exc
+
+
 @app.post("/frames")
-async def upload_frame(file: UploadFile = File(...)):
+async def upload_frame(
+    file: UploadFile = File(...), question: str | None = Form(None),
+    language: str = Form("en"),
+    memory_token: str | None = Header(None, alias=memory.SESSION_HEADER),
+    stream_id: str | None = Form(None),
+):
+    if stream_id is not None and (question is not None or memory_token is None):
+        raise HTTPException(400, "Camera frames must use a memory session without a question.")
+    scope = memory.scope_for(memory_token) if memory_token is not None and question is None else None
+    stream = memory.capture_stream(stream_id)
+    if question is not None:
+        question = question.strip()
+        if not question or len(question) > 500:
+            raise HTTPException(status_code=400, detail="Enter a question of 1 to 500 characters.")
+        if language not in {"en", "ar"}:
+            raise HTTPException(status_code=400, detail="Choose English or Arabic for the answer.")
     # Step 1: Check the file type
     if file.content_type not in ["image/jpeg", "image/png"]:
         raise HTTPException(
@@ -126,19 +171,36 @@ async def upload_frame(file: UploadFile = File(...)):
         )
 
     # Preserve the existing metadata fields; pipeline/storage fields are additive.
-    processing = await run_in_threadpool(process_image, contents)
+    options = {} if question is None else {"question": question, "language": language}
+    observation = None
+    if scope is None:
+        processing = await run_in_threadpool(run_inference, process_image, contents, **options)
+    else:
+        media = "image/jpeg" if image_format == "JPEG" else "image/png"
+        try:
+            processing, observation = await run_in_threadpool(
+                run_inference, memory.process_and_store, scope, stream, contents, media
+            )
+        except SQLAlchemyError as exc:
+            raise memory.unavailable() from exc
     response = {
         "filename": file.filename,
         "format": image_format,
         "width": width,
         "height": height,
         **processing,
-        "objects_detected": processing["objects"],
+        "objects_detected": processing.get("objects", []),
         "id": None,
         "storage_status": "not_saved",
         "observation": None,
     }
-    if processing["status"] != "processed":
+    if scope is not None:
+        if observation is not None:
+            response.update(storage_status="saved", observation=observation)
+        return response
+
+    # Selected-image answers are transient; the legacy history stores observations.
+    if question is not None or processing["status"] != "processed":
         return response
 
     # Keep OCR separate in the response; retain it as labeled verbatim text
