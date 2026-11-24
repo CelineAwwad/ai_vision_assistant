@@ -28,6 +28,12 @@ Run `ipconfig` and find the computer's Wi-Fi IPv4 address. In the app Settings, 
 
 The existing backend schema (including pgvector and the frames embedding column) must be installed. The backend merge must be reviewed separately; the mobile app does not finish or commit that merge. Initial inference may download models and take longer. The app waits up to three minutes for analysis and never automatically retries uploads, to avoid duplicate rows.
 
+## Live camera
+
+Start FastAPI, open **Live** in Expo Go, and choose **Start camera and microphone**. Grant camera and microphone access. Point at the scene, ask a question in your saved speech language (English by default, or Arabic in Settings), then pause for about a second. The app transcribes the utterance, checks for a question or visual request, and sends the frame from when you began speaking to Qwen. It reads the answer, then listens again. **End live session**, changing tabs, or backgrounding the app ends capture.
+
+The dashboard can watch the video using **Pair dashboard**. Live mode requests a frame relay without continuous YOLO detection. Voice questions require Whisper and the enabled Qwen backend. Question frames and audio are temporary and do not appear in scan history.
+
 ## Features
 
 - Native camera and photo selection; converts HEIC to JPEG and limits width to 1600 pixels.
@@ -58,7 +64,7 @@ Device acceptance checklist:
 
 ## Scope
 
-Inference and database access stay on the backend. Only preferences persist on the phone; captured photos use temporary cache. Single captures are supported, not continuous streaming. History has no image previews because the backend does not store/serve images. Search endpoints return different fields; details display only returned information. Dates without an explicit timezone use the phone's local timezone. Interface text is English; choosing an Arabic voice does not translate results.
+Inference and database access stay on the backend. Only preferences persist on the phone; captured photos use temporary cache. The Scan tab saves individual captures. The Live tab relays temporary JPEG frames over WebSocket. History has no image previews because the backend does not store/serve images. Search endpoints return different fields; details display only returned information. Dates without an explicit timezone use the phone's local timezone. Interface text is English; choosing an Arabic voice does not translate results.
 
 This is a university scene-description prototype, not a navigation aid. Camera, audio, networking and VoiceOver need real-device verification; an exported bundle alone does not establish that they work on the phone.
 

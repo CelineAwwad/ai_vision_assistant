@@ -1,5 +1,6 @@
 """Local transcription of short microphone recordings."""
 from io import BytesIO
+import os
 
 import numpy as np
 
@@ -51,7 +52,7 @@ def transcribe_recording(audio: bytes, language: str) -> dict:
     from faster_whisper import WhisperModel
 
     # Release the model at the end of the request before the vision pipeline runs.
-    model = WhisperModel("small", device="cpu", compute_type="int8",
+    model = WhisperModel(os.getenv("WHISPER_MODEL", "base"), device="cpu", compute_type="int8",
                          cpu_threads=4, local_files_only=True)
     segments, info = model.transcribe(
         samples, language=None if language == "auto" else language,

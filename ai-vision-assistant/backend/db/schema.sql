@@ -21,3 +21,11 @@ CREATE TABLE IF NOT EXISTS frames (
 );
 ALTER TABLE frames
 ADD COLUMN IF NOT EXISTS embedding vector(384);
+
+CREATE TABLE IF NOT EXISTS live_questions (
+    id BIGSERIAL PRIMARY KEY,
+    asked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    language TEXT NOT NULL
+);

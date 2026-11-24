@@ -23,6 +23,7 @@
           "microphonePermission": false
         }
       ],
+      ["expo-audio", { "microphonePermission": "Record a question about your live camera view." }],
       "expo-status-bar",
       "expo-font"
     ]

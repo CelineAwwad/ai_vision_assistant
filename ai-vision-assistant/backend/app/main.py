@@ -13,11 +13,12 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from app.transcription import InvalidAudio, transcribe_recording
-from app import memory
+from app import live, memory
 from app.inference import inference_lock as _inference_lock, run_inference
 
 app = FastAPI(title="AI Vision Assistant API", version="0.1.0")
 app.include_router(memory.router)
+app.include_router(live.router)
 
 # Local web development only. Restrict origins when deployed.
 app.add_middleware(
@@ -111,12 +112,29 @@ async def transcribe(file: UploadFile = File(...), language: str = Form("auto"))
         raise HTTPException(status_code=503, detail="Transcription is unavailable. Check the local Whisper setup.") from exc
 
 
+@app.get("/questions")
+def recent_questions():
+    with engine.connect() as connection:
+        return list(connection.execute(text(
+            "SELECT id, asked_at, question, answer, language FROM live_questions ORDER BY id DESC LIMIT 100"
+        )).mappings())
+
+
+def save_live_answer(question: str, answer: str, language: str):
+    with engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO live_questions (question, answer, language) VALUES (:question, :answer, :language)"
+        ), {"question": question, "answer": answer, "language": language})
+
+
 @app.post("/frames")
 async def upload_frame(
     file: UploadFile = File(...), question: str | None = Form(None),
     language: str = Form("en"),
     memory_token: str | None = Header(None, alias=memory.SESSION_HEADER),
     stream_id: str | None = Form(None),
+    save_question: bool = Form(False),
+    live_question: bool = Form(False),
 ):
     if stream_id is not None and (question is not None or memory_token is None):
         raise HTTPException(400, "Camera frames must use a memory session without a question.")
@@ -172,6 +190,8 @@ async def upload_frame(
 
     # Preserve the existing metadata fields; pipeline/storage fields are additive.
     options = {} if question is None else {"question": question, "language": language}
+    if live_question and question:
+        options["live_question"] = True
     observation = None
     if scope is None:
         processing = await run_in_threadpool(run_inference, process_image, contents, **options)
@@ -199,7 +219,12 @@ async def upload_frame(
             response.update(storage_status="saved", observation=observation)
         return response
 
-    # Selected-image answers are transient; the legacy history stores observations.
+    if question and save_question and processing.get("scene_status") == "generated" and processing.get("answer"):
+        try:
+            await run_in_threadpool(save_live_answer, question, processing["answer"], language)
+            response["question_saved"] = True
+        except SQLAlchemyError:
+            response["question_saved"] = False
     if question is not None or processing["status"] != "processed":
         return response
 

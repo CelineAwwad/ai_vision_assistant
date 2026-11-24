@@ -3,12 +3,13 @@ from functools import lru_cache
 
 import cv2
 import numpy as np
-from ultralytics import YOLO
 
 
 @lru_cache(maxsize=1)
 def get_detection_model():
     """Load the pretrained YOLO model only once."""
+    from ultralytics import YOLO
+
     return YOLO("yolo11n.pt")
 
 

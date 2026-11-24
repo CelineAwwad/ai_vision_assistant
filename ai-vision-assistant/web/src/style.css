@@ -438,3 +438,12 @@ a { color: inherit; }
 }
 
 .navigation { flex-wrap: wrap; }
+
+.dashboard-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+.dashboard-pair .history { min-width: 0; }
+.history-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; margin-block: .85rem; }
+.history-controls button, #live-camera button { min-height: 44px; padding: .55rem 1rem; border: 1px solid var(--green); border-radius: .75rem; color: var(--deep); background: white; font: inherit; font-weight: 650; cursor: pointer; }
+.history-controls button:disabled { opacity: .65; }
+.history-controls span { color: var(--muted); font-size: .9rem; }
+#live-camera img { background: #14231e; border-radius: .85rem; margin-block: .8rem; }
+@media (max-width: 52rem) { .dashboard-pair { grid-template-columns: minmax(0, 1fr); gap: 0; } }

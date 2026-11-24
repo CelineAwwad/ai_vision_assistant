@@ -7,15 +7,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Speech from 'expo-speech';
 import Scan from './src/screens/Scan';
 import History from './src/screens/History';
+import Live from './src/screens/Live';
 import SettingsScreen from './src/screens/SettingsScreen';
 import { colors, Notice } from './src/components/ui';
 import type { Settings } from './src/types';
 const KEY = 'ai-vision-settings-v1';
 const defaults: Settings = { server: '', autoSpeak: false, rate: 0.9, language: 'en-US' };
-type Tab = 'Scan' | 'History' | 'Settings';
-const tabs: { name: Tab; icon: keyof typeof Ionicons.glyphMap }[] = [{ name: 'Scan', icon: 'scan-outline' }, { name: 'History', icon: 'time-outline' }, { name: 'Settings', icon: 'options-outline' }];
+type Tab = 'Scan' | 'Live' | 'History' | 'Settings';
+const tabs: { name: Tab; icon: keyof typeof Ionicons.glyphMap }[] = [{ name: 'Scan', icon: 'scan-outline' }, { name: 'Live', icon: 'videocam-outline' }, { name: 'History', icon: 'time-outline' }, { name: 'Settings', icon: 'options-outline' }];
 export default function App() {
-  const [tab, setTab] = useState<Tab>('Scan'); const [settings, setSettings] = useState(defaults); const [ready, setReady] = useState(false); const [error, setError] = useState('');
+  const [tab, setTab] = useState<Tab>('Live'); const [settings, setSettings] = useState(defaults); const [ready, setReady] = useState(false); const [error, setError] = useState('');
   useEffect(() => {
     AsyncStorage.getItem(KEY).then(value => {
       if (!value) return;
@@ -37,6 +38,7 @@ export default function App() {
     {error ? <Notice text={error} /> : null}
     {!ready ? <ActivityIndicator style={{ flex: 1 }} color={colors.teal} accessibilityLabel="Loading settings" /> : <View style={{ flex: 1 }}>
       <View style={{ flex: 1, display: tab === 'Scan' ? 'flex' : 'none' }} accessibilityElementsHidden={tab !== 'Scan'} importantForAccessibility={tab === 'Scan' ? 'auto' : 'no-hide-descendants'}><Scan settings={settings} speak={speak} stop={stop} openSettings={() => navigate('Settings')} /></View>
+      {tab === 'Live' && <Live settings={settings} stop={stop} />}
       {tab === 'History' && <History server={settings.server} speak={speak} stop={stop} />}
       {tab === 'Settings' && <SettingsScreen settings={settings} save={save} speak={speak} />}
     </View>}

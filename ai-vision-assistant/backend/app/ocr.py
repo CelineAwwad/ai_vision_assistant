@@ -2,14 +2,16 @@ from functools import lru_cache
 import unicodedata
 
 import cv2
-import easyocr
 import numpy as np
 
 
 @lru_cache(maxsize=1)
 def get_ocr_reader():
-    """Load English and Arabic OCR models only once, on CPU."""
-    return easyocr.Reader(["en", "ar"], gpu=False)
+    """Load English and Arabic OCR models on CUDA when available."""
+    import easyocr
+    import torch
+
+    return easyocr.Reader(["en", "ar"], gpu=torch.cuda.is_available())
 
 
 def find_text_region(image: np.ndarray) -> tuple[int, int, int, int] | None:
@@ -119,7 +121,7 @@ def _arabic_reading_order(results):
 
 def extract_text(image_bytes: bytes, *, preprocessing: str = "none",
                  automatic: bool = True) -> list[dict]:
-    """CPU OCR with conservative automatic crops and original-image coordinates.
+    """OCR with conservative automatic crops and original-image coordinates.
 
     Set automatic=False for the original full-image baseline. Otsu remains opt-in.
     Busy backgrounds and uncertain/multiline regions use the original detector.

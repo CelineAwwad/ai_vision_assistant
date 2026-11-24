@@ -1,9 +1,20 @@
 """Reusable CPU image pipeline, independent of HTTP and database storage."""
 
+import re
+import unicodedata
+
 from app.image_processing import evaluate_frame
 from app.object_detection import detect_objects
 from app.ocr import extract_text
 from app.scene_description import describe_scene, is_enabled
+
+
+def requests_text(question: str) -> bool:
+    normalized = "".join(char for char in unicodedata.normalize("NFKD", question.casefold())
+                         if not unicodedata.combining(char))
+    return bool(re.search(
+        r"\b(read|written|writing|text|spell|spelling|translate|transcribe|caption|lettering|serial number)\b"
+        r"|\b(say|says)\b|مكتوب|اقرا|قراءة|ترجم|النص|بيكتب|شو كاتب", normalized))
 
 
 def process_image(
@@ -16,6 +27,7 @@ def process_image(
     duplicate_difference: int = 5,
     question: str | None = None,
     language: str = "en",
+    live_question: bool = False,
 ) -> dict:
     """Filter encoded image bytes, then run the existing CPU YOLO and EasyOCR stages.
 
@@ -58,9 +70,10 @@ def process_image(
         result["status"] = "skipped"
         return result
 
-    # The existing loaders cache models; no additional model or GPU path is used.
-    for stage, key, run in (("detection", "objects", detect_objects),
-                            ("ocr", "text", extract_text)):
+    stages = [("detection", "objects", detect_objects), ("ocr", "text", extract_text)]
+    if live_question and question:
+        stages = [("ocr", "text", extract_text)] if vlm_enabled and requests_text(question) else []
+    for stage, key, run in stages:
         try:
             result[key] = run(image_bytes)
         except Exception as exc:

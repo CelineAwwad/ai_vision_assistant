@@ -30,7 +30,7 @@ export default function SettingsScreen({ settings, save, speak }: { settings: Se
       <View style={[s.row, { justifyContent: 'space-between' }]}><Text style={[s.body, { flex: 1 }]}>Read results automatically</Text><Switch accessibilityLabel="Read results automatically" value={draft.autoSpeak} onValueChange={autoSpeak => setDraft({ ...draft, autoSpeak })} trackColor={{ true: colors.teal }} /></View>
       <Body>Reading speed: {draft.rate.toFixed(1)}</Body>
       <View style={s.row}><Button title="Slower" secondary disabled={draft.rate <= 0.5} onPress={() => setDraft({ ...draft, rate: Math.max(0.5, draft.rate - 0.1) })} /><Button title="Faster" secondary disabled={draft.rate >= 1.3} onPress={() => setDraft({ ...draft, rate: Math.min(1.3, draft.rate + 0.1) })} /></View>
-      <Body>Speech language</Body>
+      <Body>Language for spoken questions and answers</Body>
       <Button title={draft.language === 'en-US' ? 'English selected — switch to Arabic' : 'Arabic selected — switch to English'} secondary onPress={() => setDraft({ ...draft, language: draft.language === 'en-US' ? 'ar' : 'en-US' })} />
       <Button title="Save preferences" onPress={() => void savePreferences()} />
       <Button title="Test saved voice" secondary onPress={() => speak(settings.language === 'ar' ? 'مرحباً، مساعد الرؤية جاهز.' : 'Hello. Your vision assistant is ready.')} />
