@@ -32,9 +32,17 @@ The existing backend schema (including pgvector and the frames embedding column)
 
 Start FastAPI, open **Live** in Expo Go, and choose **Start camera and microphone**. Grant camera and microphone access. Point at the scene, ask a question in your saved speech language (English by default, or Arabic in Settings), then pause for about a second. The app transcribes the utterance, checks for a question or visual request, and sends the frame from when you began speaking to Qwen. It reads the answer, then listens again. **End live session**, changing tabs, or backgrounding the app ends capture.
 
-The dashboard can watch the video using **Pair dashboard**. Live mode requests a frame relay without continuous YOLO detection. Voice questions require Whisper and the enabled Qwen backend. Question frames and audio are temporary and do not appear in scan history.
+The dashboard can watch the video using **Pair dashboard**. Live mode requests a frame relay without continuous YOLO detection. Voice questions require Whisper and the enabled Qwen backend. Question snapshots are saved in the live frame archive. Audio recordings are temporary.
+
+While streaming, ask about the current view or an earlier moment aloud. Examples include “Describe the previous frame”, “What was on the table one minute ago?” and “What did the sign I passed earlier say?” Arabic examples include “شو كان قدامي قبل دقيقة؟” and “صف الصورة السابقة”. The backend routes these through `POST /live/{code}/ask`. Time references use the snapshot from when speaking started. The camera continues sending and saving frames while the answer is prepared and spoken.
+
+Earlier-frame questions use retained images from the current live session. Specific times select the nearest available frame within a short tolerance. Broad questions search up to 24 evenly sampled earlier frames, in groups of six, then answer from the selected full image. This sampling can miss brief appearances. The app shows the selected frame time and includes its approximate age in speech. If an image cannot be found, the app asks for a more specific time. Tab cleanup is planned separately.
 
 ## Features
+
+The **Frames** tab displays saved live captures and scans with stored images, newest first. Select an image and tap **Ask by voice**. Whisper transcribes the question in the saved language, Qwen answers using that selected historical image, and Piper reads the answer. You can keep asking about the same image until you tap **Stop voice questions** or leave the screen. Voice capture pauses when the app goes into the background. Use **Load older frames** to browse beyond the first 24 images. Expired live images report an error and can be removed from the view by refreshing.
+
+The gallery uses `GET /saved-frames` with a timestamp, source and ID cursor. Scan questions use `POST /saved-frames/scans/{id}/question`; live questions use the existing saved-live-frame endpoint. Restart FastAPI after updating to load the new routes.
 
 - Native camera and photo selection; converts HEIC to JPEG and limits width to 1600 pixels.
 - Quality guidance, partial results, storage errors, scene descriptions, detected objects, and OCR.
@@ -64,7 +72,7 @@ Device acceptance checklist:
 
 ## Scope
 
-Inference and database access stay on the backend. Only preferences persist on the phone; captured photos use temporary cache. The Scan tab saves individual captures. The Live tab relays temporary JPEG frames over WebSocket. History has no image previews because the backend does not store/serve images. Search endpoints return different fields; details display only returned information. Dates without an explicit timezone use the phone's local timezone. Interface text is English; choosing an Arabic voice does not translate results.
+Inference and database access stay on the backend. Only preferences persist on the phone; captured photos use temporary cache. The Scan tab saves individual captures. The Live tab sends up to two JPEG frames per second over WebSocket. The backend blurs detected faces before relay, inference and storage. The dashboard displays saved live images and supports questions about selected frames. Search endpoints return different fields; details display only returned information. Dates without an explicit timezone use the phone's local timezone. Interface text is English; choosing an Arabic voice does not translate results.
 
 This is a university scene-description prototype, not a navigation aid. Camera, audio, networking and VoiceOver need real-device verification; an exported bundle alone does not establish that they work on the phone.
 
@@ -75,3 +83,24 @@ The app targets Expo SDK 58 with React Native 0.88.1 and React 19.3.0 to match t
 npm reports three moderate dependency advisories. No forced SDK-changing audit fix was applied.
 
 Photo uploads use an `expo-file-system` File, which provides bytes to Expo 58 multipart encoding. The legacy `{ uri, name, type }` upload object is unsupported by that encoder. The regression test serializes the multipart request and verifies its file field, filename, JPEG MIME type, and image bytes.
+
+
+### Live frame storage, warnings and neural speech
+
+Install backend speech dependencies and download the local models once, from the backend directory.
+
+```powershell
+.\.venv\Scripts\python -m pip install -r requirements-speech.txt
+.\.venv\Scripts\python scripts/setup_live_models.py
+Get-Content db/002_live_frames.sql -Raw | docker exec -i ai-vision-db psql -v ON_ERROR_STOP=1 -U vision_user -d vision_db
+```
+
+Piper supplies the English Lessac high-quality voice and Arabic Kareem medium voice. Expo Audio plays the returned WAV. The backend keeps one voice loaded at a time. Speech files on the phone are deleted after playback or cancellation.
+
+The default archive interval is five seconds, with 120 frames per session and 1,000 live frames across sessions. Oldest live snapshots and their cached answers are removed at those limits. Set LIVE_SAVE_INTERVAL, LIVE_SESSION_FRAMES and LIVE_TOTAL_FRAMES in backend/.env to adjust them. A question also saves the current backend frame when speaking starts. Images use PostgreSQL BYTEA in live_frames.image and, for new standard scans, frames.image. Repeating the same question about a retained frame reuses its cached answer. Binary storage avoids re-uploading that image, while new questions still require model inference.
+
+Qwen checks a sampled blurred frame for a closed door, a foreground obstacle, or a warning sign about every ten seconds while listening. Checks pause for a spoken question, expire after ten seconds, and report unavailable if the model fails. Repeated spoken warnings have a twenty-second cooldown. These are experimental visual observations and may miss hazards or report false positives. Continue using established mobility aids.
+
+Face blurring runs on the backend. The phone's native camera preview shows the original camera view. YuNet can miss faces, especially profiles, small faces, or occluded faces. If the face detector fails, that frame is dropped from relay and storage. Snapshot persistence and speech playback errors allow listening to resume.
+
+The saved live archive is available in the web dashboard, including after streaming stops. Local API endpoints are GET /live/recordings, GET /live/{code}/frames, GET /live/{code}/frames/{id}/image, POST /live/{code}/snapshot, POST /live/{code}/frames/{id}/question and POST /speech. Question requests accept JSON with question and language. Speech requests accept text, language and rate. Deploy within the project's trusted local network.

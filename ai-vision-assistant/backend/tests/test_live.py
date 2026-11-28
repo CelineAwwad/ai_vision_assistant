@@ -10,6 +10,12 @@ from app import live
 from app.main import app
 
 
+@pytest.fixture(autouse=True)
+def isolated_storage(monkeypatch):
+    # WebSocket unit tests never create captures in the user's database.
+    monkeypatch.setattr(live.live_storage, "save_frame", lambda *_: 1)
+
+
 def jpeg(color):
     buffer = BytesIO()
     Image.new("RGB", (48, 32), color).save(buffer, format="JPEG")
@@ -59,11 +65,11 @@ def test_slow_detector_does_not_block_camera_or_viewer(monkeypatch):
         code = phone.receive_json()["code"]
         try:
             phone.send_bytes(jpeg("red"))
-            assert phone.receive_json() == {"type": "ack"}
+            assert phone.receive_json()["type"] == "ack"
             assert started.wait(timeout=2)
             with client.websocket_connect("/live/watch/" + code) as viewer:
                 phone.send_bytes(jpeg("green"))
-                assert phone.receive_json() == {"type": "ack"}
+                assert phone.receive_json()["type"] == "ack"
                 viewer.send_text("next")
                 assert viewer.receive_bytes() == jpeg("green")
         finally:

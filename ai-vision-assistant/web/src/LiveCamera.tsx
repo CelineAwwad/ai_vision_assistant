@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { LiveFrames } from './LiveFrames';
 
 export function LiveCamera({ apiUrl }: { apiUrl: string }) {
   const [code, setCode] = useState('');
@@ -92,5 +93,6 @@ export function LiveCamera({ apiUrl }: { apiUrl: string }) {
       <button type="submit">Watch live</button>
     </form>}
     <p role="status">{status}</p>
+    <LiveFrames apiUrl={apiUrl} />
   </section>;
 }

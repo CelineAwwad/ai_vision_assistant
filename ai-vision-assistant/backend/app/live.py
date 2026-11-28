@@ -1,7 +1,9 @@
 """Ephemeral iPhone camera sessions, served by a single FastAPI worker."""
 import asyncio
 import logging
+import json
 import secrets
+from contextlib import suppress
 from io import BytesIO
 from time import monotonic
 
@@ -11,6 +13,9 @@ from PIL import Image, UnidentifiedImageError
 
 from app.inference import run_inference
 from app.object_detection import detect_objects
+from app.privacy import blur_faces
+from app import live_storage
+from app.hazards import inspect_hazards
 
 router = APIRouter(prefix="/live")
 log = logging.getLogger(__name__)
@@ -19,6 +24,7 @@ log = logging.getLogger(__name__)
 class Session:
     def __init__(self):
         self.frame = b""
+        self.received_at = 0.0
         self.sequence = 0
         self.changed = asyncio.Event()
         self.ended = False
@@ -29,6 +35,18 @@ class Session:
 
 
 sessions: dict[str, Session] = {}
+
+
+@router.post("/{code}/snapshot")
+async def snapshot(code: str):
+    session = sessions.get(code.upper())
+    if session is None or not session.frame or monotonic() - session.received_at > 3:
+        raise HTTPException(409, "Wait for the camera to send a frame.")
+    try:
+        frame_id = await run_in_threadpool(live_storage.save_frame, code.upper(), session.frame)
+    except Exception as exc:
+        raise HTTPException(503, "Could not save the question frame. Check the database.") from exc
+    return {"frame_id": frame_id}
 
 
 @router.get("/discovery")
@@ -62,7 +80,7 @@ async def analyze(frame: bytes):
 
 
 @router.websocket("/publish")
-async def publish(socket: WebSocket, detect: bool = True):
+async def publish(socket: WebSocket, detect: bool = True, alerts: bool = False):
     await socket.accept()
     code = secrets.token_hex(5).upper()
     while code in sessions:
@@ -70,20 +88,67 @@ async def publish(socket: WebSocket, detect: bool = True):
     session = sessions[code] = Session()
     detection = None
     next_analysis = 0.0
+    saving = None
+    warning_task = None
+    warning_started = 0.0
+    next_save = next_warning = 0.0
+    question_active = False
     try:
         await socket.send_json({"type": "ready", "code": code})
         while True:
             message = await asyncio.wait_for(socket.receive(), timeout=30)
             if message["type"] == "websocket.disconnect":
                 break
+            if message.get("text"):
+                try:
+                    control = json.loads(message["text"])
+                    if control.get("type") != "question" or type(control.get("active")) is not bool:
+                        raise ValueError()
+                    question_active = control["active"]
+                except (ValueError, AttributeError):
+                    await socket.close(1003, "Invalid camera control")
+                    break
+                if question_active and warning_task is not None:
+                    warning_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await warning_task
+                    warning_task = None
+                continue
             frame = message.get("bytes")
             if not frame or not valid_frame(frame):
                 await socket.close(1003, "Expected a JPEG up to 1 MiB and 2 megapixels")
                 break
+            try:
+                frame = await run_in_threadpool(blur_faces, frame)
+            except Exception:
+                log.exception("Face privacy unavailable")
+                session.frame = b""
+                await socket.send_json({"type": "ack", "privacy_status": "unavailable"})
+                continue
             session.frame = frame
+            session.received_at = monotonic()
             session.sequence += 1
             session.wake_viewers()
             reply = {"type": "ack"}
+            if saving is not None and saving.done():
+                try:
+                    reply.update(saved_frame_id=saving.result(), storage_status="saved")
+                except Exception:
+                    log.exception("Live frame storage failed")
+                    reply["storage_status"] = "unavailable"
+                saving = None
+            if saving is None and monotonic() >= next_save:
+                saving = asyncio.create_task(run_in_threadpool(live_storage.save_frame, code, frame))
+                next_save = monotonic() + live_storage.SAVE_INTERVAL
+            if warning_task is not None and warning_task.done():
+                result = warning_task.result()
+                if monotonic() - warning_started <= 10:
+                    reply.update(result, warning_age=monotonic() - warning_started)
+                warning_task = None
+            if alerts and not question_active and warning_task is None and monotonic() >= next_warning:
+                warning_started = monotonic()
+                warning_task = asyncio.create_task(inspect_hazards(frame))
+                next_warning = monotonic() + 10
             if detection is not None and detection.done():
                 reply.update(detection.result())
                 detection = None
@@ -102,6 +167,13 @@ async def publish(socket: WebSocket, detect: bool = True):
         session.wake_viewers()
         if detection is not None:
             await detection
+        if warning_task is not None:
+            warning_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await warning_task
+        if saving is not None:
+            with suppress(Exception):
+                await saving
 
 
 @router.websocket("/watch/{code}")

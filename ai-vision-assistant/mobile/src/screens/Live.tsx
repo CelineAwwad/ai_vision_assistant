@@ -34,7 +34,7 @@ export default function Live({ settings, stop }: Props) {
     {running ? <LiveSession permissionPrompt={permissionPrompt} settings={settings} finish={finish} /> : <Card>
       <View style={styles.intro}><Ionicons name="videocam-outline" color="#BBF4DF" size={46} accessible={false} />
         <Text style={styles.introTitle}>Ask about your surroundings</Text>
-        <Text style={styles.introText}>Start the camera and microphone, then ask aloud. You�ll hear an answer when you pause.</Text></View>
+        <Text style={styles.introText}>Start the camera and microphone, then ask aloud. You’ll hear an answer when you pause.</Text></View>
       {!settings.server && <Body>Add your server address in Settings first.</Body>}
       {permission?.granted
         ? <Button title="Start camera and microphone" disabled={!settings.server} onPress={() => { stop(); setMessage(''); setRunning(true); }} />
@@ -54,14 +54,28 @@ function LiveSession({ settings, finish, permissionPrompt }: Omit<Props, 'stop'>
   const [code, setCode] = useState('');
   const latest = useRef<ArrayBuffer | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [storage, setStorage] = useState('Waiting to save a frame');
+  const [warningStatus, setWarningStatus] = useState('Checking for visible obstacles');
+  const [warning, setWarning] = useState<{ text: string; at: number } | null>(null);
+  const connection = useRef<WebSocket | null>(null);
+  const lastWarning = useRef({ text: '', at: 0 });
+  const onBusy = useCallback((active: boolean) => {
+    if (connection.current?.readyState === WebSocket.OPEN) connection.current.send(JSON.stringify({ type: 'question', active }));
+  }, []);
+  useEffect(() => {
+    if (!warning) return;
+    const timer = setTimeout(() => setWarning(null), Math.max(0, 10000 - (Date.now() - warning.at)));
+    return () => clearTimeout(timer);
+  }, [warning]);
   const { height } = useWindowDimensions();
   useEffect(() => {
     if (!ready) {
       const waiting = setTimeout(() => finish('Camera did not start. Please try again.'), 15000);
       return () => clearTimeout(waiting);
     }
-    const address = normalizeServer(settings.server).replace(/^http/, 'ws') + '/live/publish?detect=false';
+    const address = normalizeServer(settings.server).replace(/^http/, 'ws') + '/live/publish?detect=false&alerts=true';
     const socket = new WebSocket(address);
+    connection.current = socket;
     let active = true;
     let next: ReturnType<typeof setTimeout>;
     let deadline: ReturnType<typeof setTimeout>;
@@ -113,8 +127,26 @@ function LiveSession({ settings, finish, permissionPrompt }: Omit<Props, 'stop'>
         const reply = JSON.parse(event.data);
         if (reply.type === 'ready') setCode(reply.code);
         else if (reply.type !== 'ack') throw new Error('Unexpected camera response');
+        if (reply.privacy_status === 'unavailable') {
+          setStorage('Face blurring unavailable. Frames are paused.');
+          latest.current = null;
+        }
+        if (reply.storage_status === 'saved') setStorage('Saving blurred frames every 5 seconds');
+        if (reply.storage_status === 'unavailable') setStorage('Frame saving unavailable. Check the database.');
+        if (reply.warning_status) {
+          setWarningStatus(reply.warning_status === 'checked' ? 'Checking periodically for visible obstacles' : 'Obstacle checks temporarily unavailable');
+          const labels: Record<string, string> = settings.language === 'ar'
+            ? { closed_door: 'قد يكون هناك باب مغلق أمامك.', obstacle: 'قد يكون هناك عائق أمامك.', warning_sign: 'تظهر علامة تحذير في المشهد.' }
+            : { closed_door: 'Possible closed door ahead.', obstacle: 'Possible obstacle ahead.', warning_sign: 'A warning sign is visible.' };
+          const text = (reply.warnings as string[]).map(key => labels[key]).filter(Boolean).join(' ');
+          if (!text) setWarning(null);
+          else if (text !== lastWarning.current.text || Date.now() - lastWarning.current.at > 20000) {
+            const value = { text, at: Date.now() - (reply.warning_age || 0) * 1000 };
+            lastWarning.current = value; setWarning(value);
+          }
+        }
         watchConnection();
-        next = setTimeout(() => void sendFrame(), reply.type === 'ready' ? 0 : 100);
+        next = setTimeout(() => void sendFrame(), reply.type === 'ready' ? 0 : 500);
       } catch {
         fail('The server sent an unexpected response. Check your backend version.');
       }
@@ -126,8 +158,10 @@ function LiveSession({ settings, finish, permissionPrompt }: Omit<Props, 'stop'>
       clearTimeout(next);
       clearTimeout(deadline);
       socket.close();
+      connection.current = null;
+      latest.current = null;
     };
-  }, [ready, settings.server, finish]);
+  }, [ready, settings.server, settings.language, finish]);
 
   return <>
     <View style={styles.preview}>
@@ -135,14 +169,19 @@ function LiveSession({ settings, finish, permissionPrompt }: Omit<Props, 'stop'>
         style={{ height: Math.min(360, height * 0.39), width: '100%' }} onCameraReady={() => setReady(true)}
         onMountError={() => finish('Camera unavailable. Check camera permissions and try again.')} />
       <View style={styles.cameraBar}>
-        <Text style={styles.cameraState}>{code ? 'Live camera on' : 'Connecting�'}</Text>
+        <Text style={styles.cameraState}>{code ? 'Live camera on' : 'Connecting…'}</Text>
         {!!code && <Pressable accessibilityRole="button" accessibilityState={{ expanded: sharing }} onPress={() => setSharing(v => !v)} style={styles.share}>
           <Ionicons name="desktop-outline" color="white" size={18} /><Text style={styles.shareText}>Pair dashboard</Text>
         </Pressable>}
       </View>
       {sharing && <Text selectable accessibilityLabel={'Pairing code ' + code.split('').join(' ')} style={styles.pairCode}>{code}</Text>}
     </View>
-    {!!code && <VoiceQuestion settings={settings} latest={latest} permissionPrompt={permissionPrompt} />}
+    <Body>{storage}</Body>
+    <Body>{warningStatus}. Camera alerts can miss hazards. Use your usual mobility aid.</Body>
+    {!!warning && <View accessibilityRole="alert" style={{ backgroundColor: '#FFF0D4', padding: 18, borderRadius: 16 }}>
+      <Text style={{ fontSize: 22, fontWeight: '700', color: '#6B3600' }}>⚠ {warning.text}</Text>
+    </View>}
+    {!!code && <VoiceQuestion settings={settings} latest={latest} permissionPrompt={permissionPrompt} code={code} onBusy={onBusy} warning={warning} />}
   </>;
 }
 

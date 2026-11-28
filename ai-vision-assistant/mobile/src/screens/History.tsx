@@ -26,7 +26,7 @@ export default function History({ server, speak, stop }: { server: string; speak
     <Card><Heading>Recognized text</Heading><Body>{selected.ocr_text || 'No recognized text in this result.'}</Body></Card>
     <Button title="Read saved result" onPress={() => speak([selected.description, selected.objects_detected?.map(o => o.label).join(', '), selected.ocr_text].filter(Boolean).join('. ') || 'No description is available.')} />
     <Button title="Stop reading" secondary onPress={stop} />
-    <Body>Saved image previews are not available yet.</Body>
+    <Body>Open the Frames tab to view saved images and ask about them by voice.</Body>
   </ScrollView>;
   return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.page}>
     <Text style={s.eyebrow}>REVISIT YOUR DAY</Text><Text accessibilityRole="header" style={s.title}>Your moments.</Text>

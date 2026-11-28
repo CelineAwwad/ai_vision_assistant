@@ -1,8 +1,64 @@
 import { SpeechWindow, isCameraQuestion } from './listening';
 import { postVoiceForm, wavUploadForm } from './voice';
+import { askSavedFrame, askWhileLive, getSavedFrames, savedFrameImage, type SavedFrame } from './frames';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeServer, request, searchPath, spokenResult, upload } from './api';
+
+test('live voice questions pass the utterance snapshot to automatic history routing', async t => {
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, 'http://localhost:8000/live/SESSION/ask');
+    assert.deepEqual(JSON.parse(init.body as string), { question: 'What was here a minute ago?', language: 'en', anchor_id: 42 });
+    return Response.json({ source: 'history', answer: 'A desk.', captured_at: '2026-11-27T12:00:00Z' });
+  });
+  const reply = await askWhileLive('http://localhost:8000', 'SESSION', 42, 'What was here a minute ago?', 'en', new AbortController().signal);
+  assert.equal(reply.source, 'history');
+});
+
+test('failed earlier-frame lookup surfaces the error without requesting a current frame', async t => {
+  const mocked = t.mock.method(globalThis, 'fetch', async () => Response.json({ detail: 'Earlier frames are unavailable.' }, { status: 503 }));
+  await assert.rejects(askWhileLive('http://localhost:8000', 'SESSION', null, 'Describe the previous frame', 'en', new AbortController().signal), /Earlier frames/);
+  assert.equal(mocked.mock.callCount(), 1);
+});
+
+test('saved voice questions use the selected source and preserve the chosen language', async t => {
+  const live: SavedFrame = { kind: 'live', id: 9, session_code: 'ABC123', captured_at: '2026-11-27T10:00:00Z', filename: null };
+  const scan: SavedFrame = { kind: 'scan', id: 9, session_code: null, captured_at: live.captured_at, filename: 'desk.jpg' };
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push(url);
+    assert.equal(init.signal?.aborted, false);
+    assert.deepEqual(JSON.parse(init.body as string), { question: 'ما الموجود على الطاولة؟', language: 'ar' });
+    return Response.json({ answer: 'حاسوب.', captured_at: live.captured_at });
+  });
+  for (const frame of [live, scan]) {
+    await askSavedFrame('http://localhost:8000', frame, 'ما الموجود على الطاولة؟', 'ar', new AbortController().signal);
+  }
+  assert.deepEqual(calls, ['http://localhost:8000/live/ABC123/frames/9/question', 'http://localhost:8000/saved-frames/scans/9/question']);
+  assert.equal(savedFrameImage('http://localhost:8000', scan), 'http://localhost:8000/frames/9/image');
+  assert.equal(savedFrameImage('http://localhost:8000', live), 'http://localhost:8000/live/ABC123/frames/9/image');
+});
+
+test('expired saved image reports the error without falling back to the live camera', async t => {
+  const mocked = t.mock.method(globalThis, 'fetch', async () => Response.json({ detail: 'That frame has expired.' }, { status: 410 }));
+  await assert.rejects(askSavedFrame('http://localhost:8000', {
+    kind: 'live', id: 1, session_code: 'OLD', captured_at: '', filename: null,
+  }, 'What was here?', 'en', new AbortController().signal), /expired/);
+  assert.equal(mocked.mock.callCount(), 1);
+});
+
+test('older frame pages pass the timestamp, source and ID together', async t => {
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const params = new URL(url).searchParams;
+    assert.equal(params.get('before'), '2026-11-27T10:00:00+02:00');
+    assert.equal(params.get('before_kind'), 'scan');
+    assert.equal(params.get('before_id'), '9');
+    return Response.json({ frames: [], next_cursor: null });
+  });
+  assert.deepEqual(await getSavedFrames('http://localhost:8000', {
+    before: '2026-11-27T10:00:00+02:00', before_kind: 'scan', before_id: 9,
+  }, new AbortController().signal), { frames: [], next_cursor: null });
+});
 test('normalizes addresses and rejects credentials and non-HTTP schemes', () => {
   assert.equal(normalizeServer(' http://192.168.1.2:8000/ '), 'http://192.168.1.2:8000');
   for (const address of ['localhost:8000', 'file:///tmp/a', 'http://user:pass@host', 'http://host?key=abc']) assert.throws(() => normalizeServer(address));

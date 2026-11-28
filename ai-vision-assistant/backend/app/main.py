@@ -10,15 +10,20 @@ from datetime import datetime
 import json
 from app.pipeline import process_image
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 from app.transcription import InvalidAudio, transcribe_recording
-from app import live, memory
+from app import live, memory, live_storage, speech, archive, live_history
+from app.privacy import blur_faces
 from app.inference import inference_lock as _inference_lock, run_inference
 
 app = FastAPI(title="AI Vision Assistant API", version="0.1.0")
 app.include_router(memory.router)
 app.include_router(live.router)
+app.include_router(live_storage.router)
+app.include_router(speech.router)
+app.include_router(archive.router)
+app.include_router(live_history.router)
 
 # Local web development only. Restrict origins when deployed.
 app.add_middleware(
@@ -55,7 +60,7 @@ def get_observations():
 
 
 
-def save_processed_frame(filename, image_format, width, height, processing, ocr_text, description, embedding):
+def save_processed_frame(filename, image_format, width, height, processing, ocr_text, description, embedding, image=None):
     """Save the observation and frame together; roll back both on failure."""
     objects_json = json.dumps(processing["objects"], ensure_ascii=False)
     with engine.begin() as connection:
@@ -71,17 +76,17 @@ def save_processed_frame(filename, image_format, width, height, processing, ocr_
             text("""
                 INSERT INTO frames (
                     filename, image_format, width, height, ocr_text,
-                    objects_detected, description, embedding
+                    objects_detected, description, embedding, image
                 ) VALUES (
                     :filename, :image_format, :width, :height, :ocr_text,
                     CAST(:objects_detected AS JSONB), :description,
-                    CAST(:embedding AS vector)
+                    CAST(:embedding AS vector), :image
                 ) RETURNING id
             """),
             {"filename": filename, "image_format": image_format,
              "width": width, "height": height, "ocr_text": ocr_text,
              "objects_detected": objects_json, "description": description,
-             "embedding": str(embedding) if embedding is not None else None},
+             "embedding": str(embedding) if embedding is not None else None, "image": image},
         ).scalar_one()
     return frame_id, observation
 
@@ -188,6 +193,11 @@ async def upload_frame(
             detail="Invalid or corrupted image"
         )
 
+    try:
+        contents = await run_in_threadpool(blur_faces, contents)
+    except Exception as exc:
+        raise HTTPException(503, "Face privacy is unavailable. Check the face detector setup.") from exc
+
     # Preserve the existing metadata fields; pipeline/storage fields are additive.
     options = {} if question is None else {"question": question, "language": language}
     if live_question and question:
@@ -256,7 +266,7 @@ async def upload_frame(
     try:
         response["id"], response["observation"] = await run_in_threadpool(
             save_processed_frame, file.filename, image_format, width, height,
-            processing, ocr_text, description, embedding,
+            processing, ocr_text, description, embedding, contents,
         )
     except SQLAlchemyError:
         response["storage_status"] = "error"
@@ -375,3 +385,15 @@ def semantic_search_frames(query: str):
         ).mappings().all()
 
     return [dict(row) for row in results]
+
+
+@app.get("/frames/{frame_id}/image")
+def saved_frame_image(frame_id: int):
+    with engine.connect() as connection:
+        row = connection.execute(text(
+            "SELECT image, image_format FROM frames WHERE id = :id"
+        ), {"id": frame_id}).mappings().first()
+    if row is None or row["image"] is None:
+        raise HTTPException(404, "This frame has no saved image.")
+    media = "image/png" if row["image_format"] == "PNG" else "image/jpeg"
+    return Response(bytes(row["image"]), media_type=media, headers={"Cache-Control": "private, no-store"})

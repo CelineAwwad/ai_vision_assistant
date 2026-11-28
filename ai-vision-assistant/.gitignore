@@ -49,3 +49,4 @@ backend/**/*.onnx
 # Local VLM runtime/model artifacts
 backend/vlm_experiments/
 *.gguf
+backend/models/
