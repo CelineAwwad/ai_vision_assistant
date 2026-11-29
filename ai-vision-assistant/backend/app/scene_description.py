@@ -121,29 +121,34 @@ def describe_scene(
                     "Use only this image and its hints. If asked about when it was seen, "
                     f"the recorded observation timestamp is {observed_at}.\n" + prompt
                 )
-        payload = {
-            'model': os.getenv('VLM_MODEL', 'qwen2.5-vl-3b'),
-            'messages': [{'role': 'user', 'content': [
-                {'type': 'image_url', 'image_url': {'url': 'data:' + media + ';base64,'
-                                                   + base64.b64encode(image_bytes).decode('ascii')}},
-                {'type': 'text', 'text': prompt},
-            ]}],
-            'max_tokens': 160,
-            'temperature': 0,
-            'stream': False,
-        }
-        endpoint = os.getenv('VLM_BASE_URL', 'http://127.0.0.1:8081').rstrip('/')
-        response = httpx.post(endpoint + '/v1/chat/completions', json=payload,
-                              timeout=httpx.Timeout(180, connect=5))
-        response.raise_for_status()
-        choice = response.json()['choices'][0]
-        if choice.get('finish_reason') == 'length':
-            raise ValueError('VLM output was truncated')
-        content = choice['message']['content']
-        if not isinstance(content, str) or not content.strip() or len(content) > 4000:
-            raise ValueError('VLM returned no usable description')
+        content = request_vision(image_bytes, media, prompt)
         if mentions_safety(content):
             return SAFETY_REPLY["ar" if language == "ar" else "en"]
         return content.strip()
     finally:
         _slot.release()
+
+
+def request_vision(image_bytes, media, prompt, *, timeout=180, max_tokens=160):
+    payload = {
+        'model': os.getenv('VLM_MODEL', 'qwen2.5-vl-3b'),
+        'messages': [{'role': 'user', 'content': [
+            {'type': 'image_url', 'image_url': {'url': 'data:' + media + ';base64,'
+                                               + base64.b64encode(image_bytes).decode('ascii')}},
+            {'type': 'text', 'text': prompt},
+        ]}],
+        'max_tokens': max_tokens,
+        'temperature': 0,
+        'stream': False,
+    }
+    endpoint = os.getenv('VLM_BASE_URL', 'http://127.0.0.1:8081').rstrip('/')
+    response = httpx.post(endpoint + '/v1/chat/completions', json=payload,
+                          timeout=httpx.Timeout(timeout, connect=min(timeout, 5)))
+    response.raise_for_status()
+    choice = response.json()['choices'][0]
+    if choice.get('finish_reason') == 'length':
+        raise ValueError('VLM output was truncated')
+    content = choice['message']['content']
+    if not isinstance(content, str) or not content.strip() or len(content) > 4000:
+        raise ValueError('VLM returned no usable description')
+    return content.strip()

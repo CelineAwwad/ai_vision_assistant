@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 import { SceneDescription } from './SceneDescription';
 import { LiveCamera } from './LiveCamera';
-import { CameraPublisher } from './CameraPublisher';
 
 const API_URL = import.meta.env.VITE_API_URL
   || (window.location.protocol === 'https:' ? '/api' : 'http://127.0.0.1:8000');
@@ -72,10 +71,9 @@ function Dashboard() {
   );
 }
 
-const publisherPage = window.location.pathname.replace(/\/$/, '') === '/live-camera';
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {publisherPage ? <CameraPublisher apiUrl={API_URL} /> : <Dashboard />}
+    <Dashboard />
   </React.StrictMode>,
 );
 

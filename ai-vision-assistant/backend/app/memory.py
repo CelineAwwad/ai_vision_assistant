@@ -13,8 +13,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import engine
-from app.inference import run_inference
+from app.inference import interactive_inference
+from app.image_processing import is_duplicate
 from app.pipeline import process_image
+from app.privacy import blur_faces
 from app.scene_description import SAFETY_REPLY, describe_scene, is_enabled, mentions_safety
 
 router = APIRouter(prefix="/memory")
@@ -86,7 +88,9 @@ def capture_stream(stream: str | None) -> str:
     return "camera:" + stream
 
 
-def process_and_store(scope, stream, image, media):
+def process_and_store(scope, stream, image, media, *, observed_at=None, allow_store=None, privacy_protected=False, processed=None):
+    if not privacy_protected:
+        image = blur_faces(image)
     # Serialize selection and insertion for this session and stream across workers.
     with engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
@@ -97,7 +101,12 @@ def process_and_store(scope, stream, image, media):
         """), {"scope": scope, "stream": stream}).scalar()
         previous = bytes(previous) if previous is not None else None
         comparison = previous if stream != "manual" or image == previous else None
-        result = process_image(image, previous_frame=comparison)
+        if processed is None:
+            result = process_image(image, previous_frame=comparison)
+        else:
+            result = processed
+            if comparison is not None and is_duplicate(image, comparison):
+                return {**result, "quality": {"reasons": ["duplicate"]}}, None
         if result["status"] not in {"processed", "partial"}:
             return result, None
 
@@ -109,19 +118,47 @@ def process_and_store(scope, stream, image, media):
         if not tokens:
             result["storage_reason"] = "no_visual_evidence"
             return result, None
+        if allow_store is not None and not allow_store():
+            return result, None
         row = conn.execute(text(f"""
             INSERT INTO memory_frames
-                (scope, stream, image, media, scene_description, ocr, objects_detected, search_document)
-            VALUES (:scope, :stream, :image, :media, :scene, CAST(:ocr AS jsonb),
+                (scope, stream, image, media, observed_at, scene_description, ocr, objects_detected, search_document)
+            VALUES (:scope, :stream, :image, :media, COALESCE(CAST(:observed AS timestamptz), clock_timestamp()), :scene, CAST(:ocr AS jsonb),
                     CAST(:objects AS jsonb), to_tsvector('simple', :tokens))
             RETURNING {FIELDS}
         """), {"scope": scope, "stream": stream, "image": image, "media": media,
-               "scene": scene, "ocr": json.dumps(ocr), "objects": json.dumps(objects),
+               "observed": observed_at, "scene": scene, "ocr": json.dumps(ocr), "objects": json.dumps(objects),
                "tokens": tokens}).mappings().one()
         return result, {**row, "description": scene or "\n".join(searchable[1:])}
 
 
-def query_frames(scope, query, since, until, *, image=False, limit=24):
+TIME_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "fifteen": 15,
+    "twenty": 20, "thirty": 30, "sixty": 60, "خمس": 5, "خمسة": 5,
+    "عشر": 10, "عشرة": 10, "ثلاث": 3, "ثلاثة": 3, "اربع": 4, "اربعة": 4,
+}
+TIME_UNITS = {
+    "second": 1, "minute": 60, "hour": 3600,
+    "ثانية": 1, "ثوان": 1, "ثواني": 1, "دقيقة": 60, "دقايق": 60,
+    "ساعة": 3600, "ساعات": 3600,
+}
+
+
+def relative_time(question, now):
+    normalized = " ".join(words(question))
+    number = r"(\d{1,5}|" + "|".join(TIME_WORDS) + ")"
+    english = re.search(rf"\b{number} (second|minute|hour)s? ago\b", normalized)
+    arabic = re.search(rf"\b(?:قبل|من) {number} (ثانية|ثوان|ثواني|دقيقة|دقايق|ساعة|ساعات)\b", normalized)
+    match = english or arabic
+    if not match:
+        return None
+    amount, unit = match.groups()
+    value = TIME_WORDS[amount] if amount in TIME_WORDS else int(amount)
+    return now - timedelta(seconds=value * TIME_UNITS[unit])
+
+
+def query_frames(scope, query, since, until, *, image=False, limit=24, nearest=None):
     if any(value is not None and value.utcoffset() is None for value in (since, until)):
         raise HTTPException(400, "Provide dates with a timezone.")
     if since is not None and until is not None and since > until:
@@ -132,6 +169,8 @@ def query_frames(scope, query, since, until, *, image=False, limit=24):
     extra = ", image" if image else ""
     match = "AND search_document @@ to_tsquery('simple', :expression)" if expression else ""
     rank = "ts_rank_cd(search_document, to_tsquery('simple', :expression)) DESC," if expression else ""
+    if nearest is not None:
+        rank = "ABS(EXTRACT(EPOCH FROM observed_at - CAST(:nearest AS timestamptz))) ASC,"
     with engine.connect() as conn:
         result = conn.execute(text(f"""
             SELECT {FIELDS}{extra} FROM memory_frames
@@ -141,7 +180,7 @@ def query_frames(scope, query, since, until, *, image=False, limit=24):
               {match}
             ORDER BY {rank} observed_at DESC, id DESC LIMIT :limit
         """), {"scope": scope, "since": since, "until": until, "limit": limit,
-               "expression": expression})
+               "expression": expression, "nearest": nearest})
         return [dict(row) for row in result.mappings()]
 
 
@@ -242,8 +281,15 @@ def ask(request: HistoricalQuestion, scope: str = Depends(session_scope)):
     if since is None and request.until is None and normalized.intersection({"just", "recently", "للتو"}):
         since = datetime.now(timezone.utc) - timedelta(hours=1)
 
+    until = request.until
+    target = relative_time(question, datetime.now(timezone.utc)) if since is None and until is None else None
     try:
-        matches = query_frames(scope, question, since, request.until, image=True, limit=1)
+        if target is None:
+            matches = query_frames(scope, question, since, until, image=True, limit=1)
+        else:
+            tolerance = timedelta(seconds=30)
+            matches = query_frames(scope, "", target - tolerance, min(target + tolerance, datetime.now(timezone.utc)),
+                                   image=True, limit=1, nearest=target)
     except SQLAlchemyError as exc:
         raise unavailable() from exc
     if not matches:
@@ -254,7 +300,7 @@ def ask(request: HistoricalQuestion, scope: str = Depends(session_scope)):
     frame = matches[0]
     observed_at = frame["observed_at"].isoformat()
     try:
-        answer = run_inference(describe_scene, bytes(frame["image"]), objects=frame["objects_detected"],
+        answer = interactive_inference(describe_scene, bytes(frame["image"]), objects=frame["objects_detected"],
                                text=frame["ocr"], question=question, language=request.language,
                                observed_at=observed_at)
     except httpx.TimeoutException as exc:

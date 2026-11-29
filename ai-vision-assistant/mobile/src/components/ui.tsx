@@ -1,8 +1,8 @@
 import React from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 export const colors = { ink: '#132D32', muted: '#506569', teal: '#006B5E', pale: '#E6F3EE', bg: '#F5F7F3', line: '#D5DFD9', danger: '#9C3029' };
-export function Button({ title, onPress, secondary = false, disabled = false, busy = false }: { title: string; onPress: () => void; secondary?: boolean; disabled?: boolean; busy?: boolean }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ disabled: disabled || busy, busy }} disabled={disabled || busy} onPress={onPress} style={({ pressed }) => [s.button, secondary && s.secondary, (disabled || busy) && { opacity: .55 }, pressed && { opacity: .75 }]}>
+export function Button({ title, onPress, secondary = false, disabled = false, busy = false, hint }: { title: string; hint?: string; onPress: () => void; secondary?: boolean; disabled?: boolean; busy?: boolean }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hint} accessibilityState={{ disabled: disabled || busy, busy }} disabled={disabled || busy} onPress={onPress} style={({ pressed }) => [s.button, secondary && s.secondary, (disabled || busy) && { opacity: .55 }, pressed && { opacity: .75 }]}>
     {busy && <ActivityIndicator color={secondary ? colors.teal : 'white'} />}
     <Text style={[s.buttonText, secondary && { color: colors.teal }]}>{title}</Text>
   </Pressable>;

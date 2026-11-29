@@ -12,7 +12,7 @@
 | AI/VLM | To select based on hardware/cost | Pending |
 | Speech recognition | Whisper (candidate) | Pending |
 | Speech playback | To select after mobile decision | Pending |
-| Live video | WebRTC (candidate) | Pending technical evaluation |
+| Live video | WebSocket JPEG frames | Expo Go to FastAPI and paired dashboard |
 | Mobile | Native app vs PWA | Pending professor decision |
 | Team source control | Git + GitHub | Selected |
 

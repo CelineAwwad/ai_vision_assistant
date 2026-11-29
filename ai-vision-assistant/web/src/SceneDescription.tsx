@@ -1,3 +1,4 @@
+import { answerUtterance } from './answerSpeech';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useMicrophone } from './useMicrophone';
@@ -36,6 +37,7 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
   const [hasSpoken, setHasSpoken] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const [speechRate, setSpeechRate] = useState(0.9);
   const utterance = useRef<SpeechSynthesisUtterance | null>(null);
   const speech = typeof window.SpeechSynthesisUtterance === 'function'
     ? window.speechSynthesis
@@ -78,8 +80,7 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
   function speak(text = answer || description, lang = answer ? answerLanguage : 'en') {
     if (!speech || !text) return;
     stopSpeech();
-    const next = new SpeechSynthesisUtterance(text);
-    next.lang = lang;
+    const next = answerUtterance(text, lang, speechRate);
     utterance.current = next;
     setSpeaking(true);
     setSpeechMessage('Speaking…');
@@ -305,7 +306,7 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
           <span className="icon-tile" aria-hidden="true"><i className="glyph glyph--image" /></span>
           <div>
             <h2 id="scene-description-heading">Describe an image</h2>
-            <p>Choose an image to get a scene description.</p>
+            <p>Choose an image you have permission to use. With memory enabled, Get Description may save it after face blurring.</p>
           </div>
         </header>
         <form className="card-form" onSubmit={upload}>
@@ -408,6 +409,10 @@ export function SceneDescription({ apiUrl }: { apiUrl: string }) {
         {!speech && <p className="field-note">Speech playback is unavailable in this browser.</p>}
         {hasResponse && speech && (
           <div className="speech-controls">
+            <label>Speaking rate {speechRate.toFixed(1)}
+              <input type="range" min="0.5" max="1.3" step="0.1" value={speechRate}
+                onChange={event => setSpeechRate(Number(event.target.value))} />
+            </label>
             <button className="button button--primary" type="button" onClick={() => speak()}
               disabled={speaking || voice.phase !== 'idle'}>{answer ? 'Speak Answer' : 'Speak Description'}</button>
             <button className="button button--quiet" type="button" onClick={() => {

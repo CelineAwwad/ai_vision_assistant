@@ -8,12 +8,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from app.database import engine, save_observation
 from app.pipeline import process_image
+from app.privacy import PrivacyUnavailable
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from app.transcription import InvalidAudio, transcribe_recording
 from app import live, memory
-from app.inference import inference_lock as _inference_lock, run_inference
+from app.inference import inference_lock as _inference_lock, run_inference, interactive_inference
 
 @asynccontextmanager
 async def lifespan(app):
@@ -63,7 +64,7 @@ def get_observations():
 
 
 @app.post("/transcribe")
-async def transcribe(file: UploadFile = File(...), language: str = Form("auto")):
+async def transcribe(file: UploadFile = File(...), language: str = Form("auto"), live_question: bool = Form(False)):
     if language not in {"auto", "en", "ar"}:
         raise HTTPException(status_code=400, detail="Choose automatic, English, or Arabic.")
     media = (file.content_type or "").split(";", 1)[0].lower()
@@ -77,7 +78,8 @@ async def transcribe(file: UploadFile = File(...), language: str = Form("auto"))
     if not audio:
         raise HTTPException(status_code=400, detail="No audio was recorded.")
     try:
-        return await run_in_threadpool(run_inference, transcribe_recording, audio, language)
+        guard = interactive_inference if live_question else run_inference
+        return await run_in_threadpool(guard, transcribe_recording, audio, language)
     except HTTPException:
         raise
     except InvalidAudio as exc:
@@ -158,6 +160,8 @@ async def upload_frame(
             processing, observation = await run_in_threadpool(
                 run_inference, memory.process_and_store, scope, stream, contents, media
             )
+        except PrivacyUnavailable as exc:
+            raise HTTPException(503, "Face privacy unavailable. The image was not saved.") from exc
         except SQLAlchemyError as exc:
             raise memory.unavailable() from exc
     response = {

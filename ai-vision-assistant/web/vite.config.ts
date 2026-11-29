@@ -14,6 +14,11 @@ export default defineConfig(() => {
       host: '0.0.0.0',
       https: { cert: readFileSync(cert), key: readFileSync(key) },
       proxy: {
+        '^/api/live/[a-f0-9]{32}/(?:send-jpeg|watch-jpeg)$': {
+          target: 'http://127.0.0.1:8000',
+          ws: true,
+          rewrite: path => path.slice(4),
+        },
         '/api': {
           target: 'http://127.0.0.1:8000',
           rewrite: path => path.slice(4),

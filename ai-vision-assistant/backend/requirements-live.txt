@@ -1,2 +1,0 @@
--r requirements-speech.txt
-aiortc==1.16.0

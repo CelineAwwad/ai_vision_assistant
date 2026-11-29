@@ -1,90 +1,87 @@
-# AI Vision Assistant mobile
+﻿# AI Vision Assistant mobile
 
-This Expo SDK 58 and React Native app includes the original accessible photo
-scan, gallery, settings, and read-aloud controls. Expo Go opens the
-[Safari live camera and voice workflow](../docs/SAFARI_LIVE.md). Use the
-Safari guide when both developers use Windows and iPhones. The native WebRTC
-screen below remains available for native development builds.
+The Expo Go app includes Scan, History, Settings, and a Live tab. Live sends
+JPEG frames directly from Expo Camera over WebSocket to FastAPI. The dashboard
+uses a separate WebSocket to view the latest privacy-processed frame.
 
-## Native development build
+## Windows and iPhone setup
 
-1. Use a trusted local Wi-Fi network. Confirm your local PostgreSQL database has
-   the existing multimedia-memory migration, following
-   [the approved setup](../docs/MULTIMEDIA_MEMORY.md). The live feature adds no database
-   migration. Start the existing Qwen server on loopback and keep the existing
-   YOLO, EasyOCR and Faster-Whisper models available.
-2. In the backend environment install the optional requirements and set
-   `MEMORY_ENABLED=true`, `LIVE_ENABLED=true`, and `VLM_ENABLED=true` in the
-   ignored backend `.env`. Stop any backend already using port 8000 before
-   running the following from `ai-vision-assistant/backend`:
+1. Connect the computer and iPhone to the same trusted Wi-Fi. Note the Wi-Fi
+   IPv4 address from `ipconfig`. Allow Node TCP port 5173 on the Windows Private
+   network profile. Keep FastAPI on loopback and avoid public port forwarding.
+2. Use a trusted HTTPS certificate that covers the computer's LAN IP and
+   `localhost`. For a new certificate, generate it with
+   [mkcert](https://github.com/FiloSottile/mkcert#installation) outside the repository.
+   Transfer only the public development CA certificate to the iPhone, install
+   the profile, and enable full trust under **Settings > General > About >
+   Certificate Trust Settings**. Keep the server and CA private keys on Windows.
+   See [Apple's certificate instructions](https://support.apple.com/en-ie/102390).
+3. Start PostgreSQL and the existing Qwen service. The backend uses the existing
+   [multimedia-memory schema](../docs/MULTIMEDIA_MEMORY.md) and the existing
+   YOLO, EasyOCR and Faster-Whisper models. From `ai-vision-assistant/backend`,
+   set `LIVE_ENABLED=true`, `MEMORY_ENABLED=true` and `VLM_ENABLED=true` in
+   `.env`, then run:
 
    ```powershell
-   ..\.venv\Scripts\python.exe -m pip install -r requirements-live.txt
-   ..\.venv\Scripts\python.exe -m uvicorn app.main:app --env-file .env --host 0.0.0.0 --port 8000
+   ..\.venv\Scripts\python.exe -m pip install -r requirements-speech.txt
+   ..\.venv\Scripts\python.exe scripts/setup_face_privacy.py
+   ..\.venv\Scripts\python.exe -m uvicorn app.main:app --env-file .env --host 127.0.0.1 --port 8000 --ws-max-size 1048576 --ws-max-queue 2
    ```
 
-   Use one backend worker. The live peers reside in that worker. Keep this
-   development server off public networks. Permit traffic for the backend on
-   your private network only. Phone and viewer must be able to reach the
-   host's UDP ICE candidates. Host ICE is local only, with no configured TURN.
-3. In `ai-vision-assistant/mobile`, run `npm ci`, then
-   `npx expo run:android --device` with Android Studio, a compatible JDK, and
-   an attached device, or `npx expo run:ios --device` on a Mac with Xcode and
-   signing configured. Generated native projects and test output stay ignored.
-4. In Settings, enter the computer's LAN address, such as
-   `http://192.168.1.20:8000`, and test the connection. If platform policy
-   blocks local cleartext HTTP, use a trusted private HTTPS endpoint or
-   configure local development networking for the native debug build.
-   `localhost` on a phone refers to the phone itself.
-5. Start Vite from the web directory and open `http://localhost:5173` on the
-   computer. In the phone's **Live** tab, tap **Start live camera** and grant
-   camera permission. Paste the phone's pairing code into the dashboard's
-   **Live mobile camera** card and click **Connect camera**. The code grants
-   video access for the active session and should be shared only with the
-   intended viewer.
+   Run one backend worker so the phone and viewer can use the same in-memory
+   pairing session. The face privacy setup verifies the detector checksum and
+   keeps its weights in the ignored backend model directory.
+4. From `ai-vision-assistant/web`, use the paths to your existing certificates:
+
+   ```powershell
+   $env:VISION_HTTPS_CERT = "$env:USERPROFILE\ai-vision-certs\localhost.pem"
+   $env:VISION_HTTPS_KEY = "$env:USERPROFILE\ai-vision-certs\localhost-key.pem"
+   $env:VITE_API_URL = '/api'
+   npm.cmd exec -- vite --host 0.0.0.0 --port 5173 --strictPort
+   ```
+
+5. From `ai-vision-assistant/mobile`, run `npm.cmd ci` if dependencies need
+   installing, then `npm.cmd start`. Scan the QR code with Expo Go. In the app's
+   **Settings**, save `https://192.168.0.102:5173/api`, substituting your
+   computer's LAN IP. Vite proxies HTTPS requests and WSS upgrades to FastAPI.
+6. Tap **Live > Start live camera** and grant camera permission. On Windows,
+   open `https://localhost:5173`, paste the phone's pairing code into **Live
+   mobile camera**, and click **Connect camera**. Share the pairing code only
+   with the intended viewer.
 
 ## Exercise the workflow
 
-- Move the phone camera across a clear scene. The video should keep playing
-  while the backend samples frames. The phone shows whether a useful frame
-  was saved or rejected. Change the view to produce a new observation.
-- Tap **Record question**, choose English or Arabic, and stop recording. Review
-  or edit the transcript, then choose **Ask about current scene** or
-  **Ask about history**. Use **Speak answer** or the existing automatic speech
-  setting. During recording, automatic AI sampling pauses so further samples
-  do not compete with voice requests. Use **Resume automatic analysis** to
-  restore it. If a sample was already processing, wait and retry.
-- Open **History** on the phone and test recent, content, and time searches.
-  Select a saved frame to see its image, OCR and objects. Object and text
-  modes narrow the server's ranked content results to the selected field.
-  The phone keeps
-  its own memory session token per server. The dashboard pairing code gives
-  access to the live video. It does not share the phone's history credentials.
-- Verify denial of camera and microphone permission, disconnecting from
-  Wi-Fi, stopping the camera, and leaving the app in the background. Also
-  retest gallery selection, HEIC-to-JPEG upload, voice speed, VoiceOver or
-  TalkBack, and larger text on the physical device.
+- Check that the dashboard receives frames with saving off. Stop and start
+  a new session with **Allow saved camera observations** selected. Show a
+  clear scene and check the phone's **History** for the image and timestamp.
+  Stop the camera to withdraw consent for future saves. Previously saved
+  moments can be deleted separately in History.
+- Choose English or Arabic, tap **Record question**, and stop recording.
+  Review or edit the transcript. Choose **Ask about current scene** or
+  **Ask about history**, then **Speak answer**. Automatic analysis pauses
+  during the voice workflow. Use **Resume automatic analysis** to restore it.
+- Test stopping, reconnecting, Wi-Fi loss, leaving the app in the background,
+  and denying the camera or microphone permission. The pairing code gives
+  access to the active video session only. History uses a separate session token.
 
 ## Streaming and storage
 
-Video-only WebRTC sends the camera to FastAPI and relays it to one paired
-dashboard viewer. A separate sampler keeps the latest bounded JPEG in
-memory. At most one automatic analysis runs per session, and the existing
-global inference guard rejects overlapping expensive work. OpenCV, YOLO,
-EasyOCR and Qwen analyze sampled frames, and useful frames use the existing
-session-scoped PostgreSQL memory. The continuous video is never recorded.
-The microphone is recorded separately for transcription, up to 25 seconds.
-Historical questions use the same memory API as the web app.
+The server defaults to a 2 FPS cap with one frame awaiting acknowledgment.
+The dashboard requests its next frame after displaying the current frame.
+Automatic analysis samples at most once every 20 seconds by default. Face
+blurring runs before frames can be displayed remotely, analyzed, or saved.
+With storage consent, the existing OpenCV, YOLO, EasyOCR, and Qwen pipeline
+stores useful frames and metadata in the existing PostgreSQL memory tables.
+The video stream itself is ephemeral. Speech audio is sent separately for
+transcription.
 
 ## Checks
 
 ```powershell
-npm run typecheck
-npm test
-npx expo export --platform android --no-bytecode
-npx expo export --platform ios --no-bytecode
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd run export:ios
 ```
 
-A bundle export checks JavaScript packaging. Native camera, microphone,
-voices, device permissions and LAN connectivity require the device checks
-above.
+The iOS export checks packaging. Camera, microphone, playback, permissions,
+and LAN connectivity require physical-device testing.

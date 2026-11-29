@@ -9,14 +9,6 @@ export function normalizeServer(value: string): string {
   return url.toString().replace(/\/+$/, '');
 }
 
-export function nativeLiveURL(server: string) {
-  const url = new URL(normalizeServer(server));
-  if (url.protocol !== 'https:' || url.pathname !== '/api') {
-    throw new Error('Save your computer’s HTTPS address ending in /api in Settings.');
-  }
-  return new URL('/live-camera', url.origin);
-}
-
 export async function request<T>(server: string, path: string, init: RequestInit = {}, timeout = 20000): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
@@ -71,10 +63,11 @@ export function postJSON<T>(server: string, path: string, token: string, body: u
     headers: { ...sessionHeader(token), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, timeout);
 }
 
-export function transcribe(server: string, file: Blob, language: string) {
+export function transcribe(server: string, file: Blob, language: string, liveQuestion = false) {
   const form = new FormData();
   form.append('file', file, 'question.m4a');
   form.append('language', language);
+  if (liveQuestion) form.append('live_question', 'true');
   return request<{text: string; language: string | null}>(server, '/transcribe', { method: 'POST', body: form }, 65000);
 }
 

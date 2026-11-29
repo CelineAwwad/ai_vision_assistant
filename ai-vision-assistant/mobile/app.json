@@ -25,7 +25,7 @@
           "microphonePermission": false
         }
       ],
-      ["@config-plugins/react-native-webrtc", { "cameraPermission": "Share your camera with the AI Vision dashboard.", "microphonePermission": "Record questions for AI Vision." }],
+      ["expo-camera", { "cameraPermission": "Share your camera with the AI Vision dashboard.", "recordAudioAndroid": false }],
       ["expo-audio", { "microphonePermission": "Record questions for AI Vision." }],
       "expo-status-bar",
       "expo-font"

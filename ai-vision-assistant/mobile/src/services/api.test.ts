@@ -1,16 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getFrames, nativeLiveURL, normalizeServer, request, searchPath, spokenResult, transcribe, upload } from './api';
+import { getFrames, normalizeServer, request, searchPath, spokenResult, transcribe, upload } from './api';
 test('normalizes addresses and rejects credentials and non-HTTP schemes', () => {
   assert.equal(normalizeServer(' http://192.168.1.2:8000/ '), 'http://192.168.1.2:8000');
   for (const address of ['localhost:8000', 'file:///tmp/a', 'http://user:pass@host', 'http://host?key=abc']) assert.throws(() => normalizeServer(address));
 });
-test('live browser handoff requires the configured HTTPS API origin', () => {
-  assert.equal(nativeLiveURL('https://192.168.1.20:5173/api/').href, 'https://192.168.1.20:5173/live-camera');
-  assert.throws(() => nativeLiveURL('http://192.168.1.20:8000'), /HTTPS/);
-  assert.throws(() => nativeLiveURL('https://192.168.1.20:5173/other'), /HTTPS/);
-});
-
 test('search paths encode user text and reject invalid date ranges', () => {
   assert.equal(searchPath('meaning', 'chair & table', '', ''), '/memory/frames?q=chair%20%26%20table');
   assert.equal(searchPath('object', 'chair', '', ''), '/memory/frames?q=chair');
@@ -92,4 +86,15 @@ test('transcription sends a named recording and language without invoking any qu
   assert.ok(audio instanceof File);
   assert.equal(audio.name, 'question.m4a');
   assert.equal(audio.type, 'audio/mp4');
+});
+
+test('uses localized and cautious wording for obstacle announcements', async () => {
+  const { obstacleMessage } = await import('./obstacleWarnings.js');
+  assert.equal(obstacleMessage({ id: '1', kind: 'closed_door', uncertain: false }, 'en'),
+    'Careful! There is a closed door ahead.');
+  assert.equal(obstacleMessage({ id: '1', kind: 'wall', uncertain: false }, 'ar'),
+    'دير بالك! في حيط قدّامك.');
+  assert.equal(obstacleMessage({ id: '1', kind: 'closed_door', uncertain: false }, 'ar'),
+    'دير بالك! في باب مسكّر قدّامك.');
+  assert.match(obstacleMessage({ id: '1', kind: 'wall', uncertain: true }, 'en'), /may be a wall/);
 });

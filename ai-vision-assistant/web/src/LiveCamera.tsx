@@ -1,30 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 
-type Viewer = { peer: RTCPeerConnection; id: string; token: string; abort: AbortController; admitted: boolean };
-
 export function LiveCamera({ apiUrl }: { apiUrl: string }) {
   const [enabled, setEnabled] = useState(false);
   const [code, setCode] = useState('');
   const [viewing, setViewing] = useState(false);
   const [status, setStatus] = useState('');
-  const video = useRef<HTMLVideoElement>(null);
-  const current = useRef<Viewer | null>(null);
+  const [preview, setPreview] = useState('');
+  const frames = useRef<{ socket: WebSocket; image: string } | null>(null);
 
-  function release(viewer: Viewer) {
-    viewer.abort.abort();
-    viewer.peer.close();
-    if (viewer.admitted) {
-      void fetch(apiUrl + '/live/' + viewer.id + '/view', {
-        method: 'DELETE', headers: { 'X-Live-Viewer': viewer.token }, keepalive: true,
-      }).catch(() => {});
-    }
+  function releaseFrames() {
+    const active = frames.current;
+    frames.current = null;
+    if (!active) return;
+    active.socket.close();
+    if (active.image) URL.revokeObjectURL(active.image);
   }
 
   function disconnect(message: string) {
-    const viewer = current.current;
-    current.current = null;
-    if (viewer) release(viewer);
-    if (video.current) video.current.srcObject = null;
+    releaseFrames();
+    setPreview('');
     setViewing(false);
     setStatus(message);
   }
@@ -37,77 +31,62 @@ export function LiveCamera({ apiUrl }: { apiUrl: string }) {
       .catch(() => {});
     return () => {
       controller.abort();
-      const viewer = current.current;
-      current.current = null;
-      if (viewer) release(viewer);
+      releaseFrames();
     };
   }, [apiUrl]);
 
-  async function connect() {
-    if (current.current) return;
-    const pair = code.trim().match(/^([a-f0-9]{32})\.([a-f0-9]{64})$/);
+  function connect() {
+    if (frames.current) return;
+    const pair = code.trim().match(/^([a-f0-9]{32})\.([a-f0-9]{64})\.ws$/);
     if (!pair) { setStatus('Paste the pairing code shown on the phone.'); return; }
-    if (typeof RTCPeerConnection !== 'function') { setStatus('This browser does not support WebRTC.'); return; }
-    const peer = new RTCPeerConnection({ iceServers: [] });
-    const viewer = { peer, id: pair[1], token: pair[2], abort: new AbortController(), admitted: false };
-    current.current = viewer;
+    const endpoint = new URL(apiUrl + '/live/' + pair[1] + '/watch-jpeg', window.location.href);
+    endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
+    const socket = new WebSocket(endpoint);
+    const active = { socket, image: '' };
+    frames.current = active;
     setViewing(true);
-    setStatus('Connecting to the phone…');
-    peer.ontrack = event => {
-      if (current.current !== viewer || !video.current) return;
-      video.current.srcObject = new MediaStream([event.track]);
-      event.track.onended = () => {
-        if (current.current === viewer) disconnect('The phone camera stopped.');
-      };
+    setStatus('Waiting for the phone camera…');
+    socket.onopen = () => { socket.send(pair[2]); socket.send('next'); };
+    socket.onmessage = event => {
+      if (frames.current !== active) return;
+      if (typeof event.data === 'string') {
+        if (active.image) URL.revokeObjectURL(active.image);
+        active.image = '';
+        setPreview('');
+        setStatus('Camera blocked because face privacy processing is unavailable.');
+        socket.send('next');
+        return;
+      }
+      if (!(event.data instanceof Blob)) return;
+      if (active.image) URL.revokeObjectURL(active.image);
+      active.image = URL.createObjectURL(event.data);
+      setPreview(active.image);
+      setStatus('Live camera connected.');
     };
-    peer.onconnectionstatechange = () => {
-      if (current.current !== viewer) return;
-      if (peer.connectionState === 'connected') setStatus('Live camera connected.');
-      if (['failed', 'closed', 'disconnected'].includes(peer.connectionState)) {
-        disconnect('Camera disconnected. Check the phone and reconnect.');
-      }
+    socket.onclose = socket.onerror = () => {
+      if (frames.current === active) disconnect('Camera disconnected. Check the phone and reconnect.');
     };
-
-    try {
-      peer.addTransceiver('video', { direction: 'recvonly' });
-      await peer.setLocalDescription(await peer.createOffer());
-      for (let n = 0; n < 80 && peer.iceGatheringState !== 'complete' && !viewer.abort.signal.aborted; n++) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-      if (viewer.abort.signal.aborted) return;
-      if (peer.iceGatheringState !== 'complete' || !peer.localDescription) {
-        throw new Error('No WebRTC network route was found.');
-      }
-      const response = await fetch(apiUrl + '/live/' + viewer.id + '/view', {
-        method: 'POST', signal: viewer.abort.signal,
-        headers: { 'Content-Type': 'application/json', 'X-Live-Viewer': viewer.token },
-        body: JSON.stringify(peer.localDescription),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not view the camera.');
-      viewer.admitted = true;
-      if (!viewer.abort.signal.aborted) await peer.setRemoteDescription(data);
-      else release(viewer);
-    } catch (cause) {
-      if (current.current === viewer) disconnect(cause instanceof Error ? cause.message : 'Live video failed.');
-    }
   }
 
   if (!enabled) return null;
   return <section className="card live-card" aria-labelledby="live-heading">
     <header className="card-heading"><h2 id="live-heading">Live mobile camera</h2></header>
-    <form className="live-pairing" onSubmit={event => { event.preventDefault(); void connect(); }}>
+    <form className="live-pairing" onSubmit={event => { event.preventDefault(); connect(); }}>
       <div className="field">
         <label htmlFor="live-pairing">Phone pairing code</label>
-        <input id="live-pairing" value={code} maxLength={97} spellCheck={false} autoComplete="off"
+        <input id="live-pairing" value={code} maxLength={100} spellCheck={false} autoComplete="off"
           disabled={viewing} onChange={event => setCode(event.target.value)} />
       </div>
       <button type="submit" className="button button--primary" disabled={!code.trim() || viewing}>Connect camera</button>
       {viewing && <button type="button" className="button button--quiet"
         onClick={() => disconnect('Disconnected.')}>Disconnect</button>}
     </form>
-    <video ref={video} className="live-video" aria-label="Live mobile video"
-      hidden={!viewing} autoPlay playsInline muted controls />
+    {preview && <img src={preview} className="live-video" alt="Live mobile camera"
+      onLoad={() => {
+        const socket = frames.current?.socket;
+        if (socket?.readyState === WebSocket.OPEN) socket.send('next');
+      }}
+      onError={() => disconnect('Could not display the camera frame. Reconnect to retry.')} />}
     <p className="field-note" role="status">{status}</p>
   </section>;
 }

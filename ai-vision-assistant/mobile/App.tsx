@@ -1,36 +1,56 @@
-import React, { lazy, Suspense, useEffect, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, AppState, NativeModules, Pressable, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, ActivityIndicator, AppState, Pressable, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Speech from 'expo-speech';
-import { isRunningInExpoGo } from 'expo';
-import BrowserLive from './src/screens/BrowserLive';
+import Live from './src/screens/Live';
 import Scan from './src/screens/Scan';
 import History from './src/screens/History';
 import SettingsScreen from './src/screens/SettingsScreen';
 import { colors, Notice } from './src/components/ui';
 import type { Settings } from './src/types';
-const Live = lazy(() => import('./src/screens/Live'));
 const KEY = 'ai-vision-settings-v1';
 const defaults: Settings = { server: '', autoSpeak: false, rate: 0.9, language: 'en-US' };
 type Tab = 'Scan' | 'Live' | 'History' | 'Settings';
 const tabs: { name: Tab; icon: keyof typeof Ionicons.glyphMap }[] = [{ name: 'Scan', icon: 'scan-outline' }, { name: 'Live', icon: 'videocam-outline' }, { name: 'History', icon: 'time-outline' }, { name: 'Settings', icon: 'options-outline' }];
 export default function App() {
-  const [tab, setTab] = useState<Tab>('Scan'); const [settings, setSettings] = useState(defaults); const [ready, setReady] = useState(false); const [error, setError] = useState('');
+  const [tab, setTab] = useState<Tab>('Live'); const [settings, setSettings] = useState(defaults); const [ready, setReady] = useState(false); const [error, setError] = useState('');
   useEffect(() => {
     AsyncStorage.getItem(KEY).then(value => {
       if (!value) return;
       const saved = JSON.parse(value) as Partial<Settings>;
       setSettings({ server: typeof saved.server === 'string' ? saved.server : '', autoSpeak: saved.autoSpeak === true, rate: typeof saved.rate === 'number' ? Math.min(1.3, Math.max(0.5, saved.rate)) : 0.9, language: saved.language === 'ar' ? 'ar' : 'en-US' });
     }).catch(() => setError('Saved settings could not be loaded. Please configure them again.')).finally(() => setReady(true));
-    const subscription = AppState.addEventListener('change', state => { if (state !== 'active') void Speech.stop(); });
-    return () => { subscription.remove(); void Speech.stop(); };
+    const subscription = AppState.addEventListener('change', state => { if (state !== 'active') stop(); });
+    return () => { subscription.remove(); stop(); };
   }, []);
-  const stop = () => { void Speech.stop(); };
-  function speak(text: string, language = settings.language) {
-    void Speech.stop().then(() => Speech.speak(text, { rate: settings.rate, language, onError: () => setError('Speech is unavailable. You can read the results on screen.') }));
+  const speaking = useRef(0);
+  const speechActive = useRef(false);
+  const voices = useRef<Promise<Speech.Voice[]> | undefined>(undefined);
+  const stop = () => { speaking.current++; speechActive.current = false; void Speech.stop(); };
+  function speak(text: string, language = settings.language, onlyWhenIdle = false) {
+    if (onlyWhenIdle && speechActive.current) return;
+    speechActive.current = true;
+    const generation = ++speaking.current;
+    const locale = language === 'ar' ? 'ar-SA' : language === 'en' ? 'en-US' : language;
+    const family = locale.split('-')[0].toLowerCase();
+    voices.current ??= Speech.getAvailableVoicesAsync().catch(() => []);
+    const finish = () => { if (generation === speaking.current) speechActive.current = false; };
+    const failed = () => {
+      finish();
+      if (generation === speaking.current) setError('Speech is unavailable. You can read the results on screen.');
+    };
+    void Promise.all([onlyWhenIdle ? Promise.resolve() : Speech.stop(), voices.current]).then(([, options]) => {
+      if (generation !== speaking.current) return;
+      const candidates = options.filter(voice => voice.language.toLowerCase().split(/[-_]/)[0] === family);
+      const exact = candidates.filter(voice => voice.language.replace('_', '-').toLowerCase() === locale.toLowerCase());
+      const selected = exact.find(voice => voice.quality === Speech.VoiceQuality.Enhanced)
+        ?? candidates.find(voice => voice.quality === Speech.VoiceQuality.Enhanced) ?? exact[0] ?? candidates[0];
+      Speech.speak(text, { rate: settings.rate, language: locale, voice: selected?.identifier,
+        onDone: finish, onStopped: finish, onError: failed });
+    }).catch(failed);
   }
   function navigate(next: Tab) { stop(); setTab(next); AccessibilityInfo.announceForAccessibility(next); }
   async function save(value: Settings) { await AsyncStorage.setItem(KEY, JSON.stringify(value)); setSettings(value); }
@@ -40,11 +60,7 @@ export default function App() {
     {error ? <Notice text={error} /> : null}
     {!ready ? <ActivityIndicator style={{ flex: 1 }} color={colors.teal} accessibilityLabel="Loading settings" /> : <View style={{ flex: 1 }}>
       <View style={{ flex: 1, display: tab === 'Scan' ? 'flex' : 'none' }} accessibilityElementsHidden={tab !== 'Scan'} importantForAccessibility={tab === 'Scan' ? 'auto' : 'no-hide-descendants'}><Scan settings={settings} speak={speak} stop={stop} openSettings={() => navigate('Settings')} /></View>
-      {tab === 'Live' && (!isRunningInExpoGo() && NativeModules.WebRTCModule
-        ? <Suspense fallback={<ActivityIndicator accessibilityLabel="Loading live camera" />}>
-            <Live settings={settings} speak={speak} stop={stop} />
-          </Suspense>
-        : <BrowserLive server={settings.server} openSettings={() => navigate('Settings')} />)}
+      {tab === 'Live' && <Live settings={settings} speak={speak} stop={stop} />}
       {tab === 'History' && <History server={settings.server} speak={speak} stop={stop} />}
       {tab === 'Settings' && <SettingsScreen settings={settings} save={save} speak={speak} />}
     </View>}

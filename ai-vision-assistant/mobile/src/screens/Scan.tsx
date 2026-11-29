@@ -57,7 +57,7 @@ export default function Scan({ settings, speak, stop, openSettings }: { settings
         <Ionicons name="scan-outline" size={76} color={colors.teal} accessible={false} />
       </View>
       <Heading>What’s in front of you?</Heading>
-      <Body>Point your camera, hold steady, and take a photo.</Body>
+      <Body>Only scan where you have permission. Scans may be saved in History with detected faces blurred.</Body>
       <Button title={busy ? 'Preparing or analyzing photo…' : 'Take a photo'} busy={busy} onPress={() => void capture(true)} />
       <Button title="Choose from photos" secondary disabled={busy} onPress={() => void capture(false)} />
       {!settings.server && <Button title="Set up connection" secondary onPress={openSettings} />}

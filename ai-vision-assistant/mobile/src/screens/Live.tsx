@@ -1,36 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AppState, ScrollView, Text, TextInput, View } from 'react-native';
-import { mediaDevices, MediaStream, RTCPeerConnection, RTCView } from 'react-native-webrtc';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, AppState, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { useCameraPermissions } from 'expo-camera';
+import { JpegCamera } from '../components/JpegCamera';
+
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 import { File } from 'expo-file-system';
 import { Body, Button, Card, Heading, Notice, s } from '../components/ui';
 import { postJSON, request, sessionHeader, transcribe } from '../services/api';
+import { obstacleMessage, type ObstacleWarning } from '../services/obstacleWarnings';
 import { memorySession } from '../services/session';
 import type { Settings } from '../types';
 
 type Session = { id: string; view_code: string };
-type SDP = { sdp: string; type: 'offer' | 'answer' };
 type Answer = {
   answer?: string; tts_text?: string | null; status: string;
   scene_status?: string; scene_error?: { type: string }; quality?: { reasons: string[] };
   source?: { observed_at: string } | null;
 };
-type Camera = { peer: RTCPeerConnection; media: MediaStream; server: string; token: string; session?: Session };
-
-async function offer(peer: RTCPeerConnection): Promise<SDP> {
-  await peer.setLocalDescription(await peer.createOffer({}));
-  for (let n = 0; n < 80 && peer.iceGatheringState !== 'complete'; n++) {
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  if (peer.iceGatheringState !== 'complete' || !peer.localDescription?.sdp) {
-    throw new Error('Camera connection could not find a network route.');
-  }
-  return { sdp: peer.localDescription.sdp, type: 'offer' };
-}
+type Camera = { server: string; token: string; session?: Session };
 
 function release(camera: Camera) {
-  camera.peer.close();
-  camera.media.getTracks().forEach(track => track.stop());
   if (camera.session) {
     void request(camera.server, '/live/' + camera.session.id,
       { method: 'DELETE', headers: sessionHeader(camera.token) }, 5000).catch(() => {});
@@ -38,9 +27,19 @@ function release(camera: Camera) {
 }
 
 export default function Live({ settings, speak, stop }: {
-  settings: Settings; speak: (text: string, language?: string) => void; stop: () => void;
+  settings: Settings; speak: (text: string, language?: string, onlyWhenIdle?: boolean) => void; stop: () => void;
 }) {
   const { server } = settings;
+  const [, requestCameraPermission] = useCameraPermissions();
+  const [consent, setConsent] = useState(false);
+  const connected = useRef(false);
+  const feedback = useRef(speak);
+  feedback.current = speak;
+  const [warning, setWarning] = useState('');
+  const [obstacleNotice, setObstacleNotice] = useState('');
+  const lastObstacle = useRef('');
+  const interactionLanguage = useRef<'en' | 'ar'>(settings.language === 'ar' ? 'ar' : 'en');
+  const announced = useRef('');
   const camera = useRef<Camera | null>(null);
   const generation = useRef(0);
   const alive = useRef(true);
@@ -49,30 +48,44 @@ export default function Live({ settings, speak, stop }: {
   const working = useRef(false);
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [session, setSession] = useState<Session | null>(null);
-  const [streamURL, setStreamURL] = useState('');
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [sampling, setSampling] = useState(true);
   const [analysisStatus, setAnalysisStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
-  const [language, setLanguage] = useState<'en' | 'ar'>(settings.language === 'ar' ? 'ar' : 'en');
+  const [detectedLanguage, setDetectedLanguage] = useState<'en' | 'ar'>();
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
   const [tts, setTts] = useState('');
   const [answerLanguage, setAnswerLanguage] = useState<string>();
   const [source, setSource] = useState('');
 
-  function closeCamera() {
+  const closeCamera = useCallback(() => {
     generation.current++;
+    connected.current = false;
     if (camera.current) release(camera.current);
     camera.current = null;
     if (alive.current) {
+      setConsent(false);
+      setWarning('');
+      setObstacleNotice('');
       setSession(null);
-      setStreamURL('');
       setAnalysisStatus('');
     }
-  }
+  }, []);
+
+  const reportCamera = useCallback((message: string, failed?: boolean) => {
+    if (failed) {
+      closeCamera();
+      AccessibilityInfo.announceForAccessibility(message);
+    } else if (message === 'Camera connected.') {
+      if (connected.current) return;
+      connected.current = true;
+      feedback.current('Assistant started. Saving is off.', 'en');
+    }
+    setStatus(message);
+  }, [closeCamera]);
 
   function cancelAudio() {
     if (expiry.current) clearTimeout(expiry.current);
@@ -110,12 +123,37 @@ export default function Live({ settings, speak, stop }: {
       const active = camera.current;
       if (!active || active.session !== session) return;
       try {
-        const state = await request<{ camera: boolean; sampling: boolean; analysis: string }>(
+        const state = await request<{ camera: boolean; sampling: boolean; analysis: string; obstacle?: ObstacleWarning | null; warning?: { id: string; label: string | null; language: "en" | "ar" } | null }>(
           server, '/live/' + session!.id, { headers: sessionHeader(active.token) }, 4000);
         if (released) return;
-        setStatus(state.camera ? 'Camera connected.' : 'Waiting for camera video…');
+        if (!working.current && !recording.current) {
+          setStatus(state.camera ? 'Camera connected.' : 'Waiting for camera video…');
+        }
         setSampling(state.sampling);
         setAnalysisStatus(state.analysis);
+        let newObstacle = false;
+        if (!state.obstacle) setObstacleNotice('');
+        else if (!working.current && !recording.current && lastObstacle.current !== state.obstacle.id) {
+          lastObstacle.current = state.obstacle.id;
+          const language = interactionLanguage.current;
+          const line = obstacleMessage(state.obstacle, language);
+          setObstacleNotice(line);
+          feedback.current(line, language, true);
+          newObstacle = true;
+        }
+        if (!state.warning) setWarning('');
+        else if (announced.current !== state.warning.id) {
+          announced.current = state.warning.id;
+          const signLanguage = state.warning.language;
+          const label = state.warning.label;
+          const line = signLanguage === 'ar'
+            ? (label ? 'نص لافتة. قرأت: ' + label : 'قد تكون هناك لافتة، لكن النص غير واضح.')
+            : (label ? 'Sign text. I read: ' + label : "There may be a sign, but I couldn't read it clearly.");
+          setWarning(line);
+          if (!newObstacle && !working.current && !recording.current) {
+            feedback.current(line, signLanguage, true);
+          }
+        }
       } catch {
         if (released) return;
         closeCamera();
@@ -136,7 +174,9 @@ export default function Live({ settings, speak, stop }: {
     catch (cause) {
       if (alive.current) {
         setStatus('');
-        setError(cause instanceof Error ? cause.message : 'The request failed.');
+        const message = cause instanceof Error ? cause.message : 'The request failed.';
+        setError(message);
+        AccessibilityInfo.announceForAccessibility(message);
       }
     } finally {
       working.current = false;
@@ -153,43 +193,30 @@ export default function Live({ settings, speak, stop }: {
       if (!available.enabled) throw new Error('Enable live video and multimedia memory on the backend.');
       const token = await memorySession(server);
       setStatus('Requesting camera access…');
-      let media: MediaStream;
-      try {
-        media = await mediaDevices.getUserMedia({ audio: false,
-          video: { facingMode: 'environment', width: 640, height: 480, frameRate: 15 } });
-      } catch {
-        throw new Error('Camera unavailable. Check the camera permission in system settings.');
+      if (!(await requestCameraPermission()).granted) {
+        throw new Error('Camera permission is off. Enable it in system settings.');
       }
-      if (generation.current !== current) { media.getTracks().forEach(track => track.stop()); return; }
-      const peer = new RTCPeerConnection({ iceServers: [] });
-      const active = { token, peer, media, server } as Camera;
+      if (generation.current !== current) return;
+      const active: Camera = { token, server };
+      active.session = await postJSON<Session>(server, '/live/sessions', token,
+        { storage_consent: false, sign_alerts: true, obstacle_alerts: true });
+      if (generation.current !== current) { release(active); return; }
       camera.current = active;
-      try {
-        for (const track of media.getVideoTracks()) peer.addTrack(track, media);
-        active.session = await postJSON<Session>(server, '/live/sessions', token, {});
-        if (generation.current !== current) { release(active); return; }
-        const response = await postJSON<SDP>(server, '/live/' + active.session.id + '/publish', token, await offer(peer));
-        if (generation.current !== current) { release(active); return; }
-        await peer.setRemoteDescription(response);
-        if (generation.current !== current) { release(active); return; }
-        setSession(active.session);
-        setStreamURL(media.toURL());
-        setStatus('Connecting camera…');
-      } catch (cause) {
-        if (camera.current === active) closeCamera();
-        throw cause;
-      }
+      setSession(active.session);
+      setStatus('Connecting camera…');
     });
   }
 
   function setAutoAnalysis(enabled: boolean) {
     const active = camera.current;
     if (!active?.session) return Promise.resolve();
-    return postJSON(server, '/live/' + active.session.id + '/sampling',
-      active.token, { enabled }).then(() => { if (alive.current) setSampling(enabled); });
+    return postJSON<{ sampling: boolean }>(server, '/live/' + active.session.id + '/sampling',
+      active.token, { enabled }).then(state => {
+      if (alive.current) setSampling(state.sampling);
+    });
   }
 
-  function finishRecording(recordedLanguage: 'en' | 'ar') {
+  function finishRecording() {
     if (!recording.current) return;
     recording.current = false;
     if (expiry.current) clearTimeout(expiry.current);
@@ -203,14 +230,23 @@ export default function Live({ settings, speak, stop }: {
       try {
         if (!alive.current || generation.current !== current) return;
         setStatus('Transcribing…');
-        const result = await transcribe(server, file, recordedLanguage);
+        const result = await transcribe(server, file, 'auto', true);
         if (!alive.current || generation.current !== current) return;
-        if (!result.text?.trim()) {
-          setStatus('No speech was recognized. Repeat it or type your question.');
+        if (!result.text?.trim() || (result.language !== 'en' && result.language !== 'ar')) {
+          const message = 'Speech was unclear or unsupported. Please repeat or type your question.';
+          setStatus(message);
+          speak(message, 'en');
+          await setAutoAnalysis(true);
           return;
         }
+        interactionLanguage.current = result.language;
+        setDetectedLanguage(result.language);
         setQuestion(result.text.trim());
         setStatus('Review or edit the transcript, then choose where to ask.');
+        speak(result.text.trim(), result.language);
+      } catch (cause) {
+        if (alive.current && generation.current === current) await setAutoAnalysis(true).catch(() => {});
+        throw cause;
       } finally {
         if (file.exists) {
           try { file.delete(); } catch { /* The platform may already have evicted the cache file. */ }
@@ -240,9 +276,13 @@ export default function Live({ settings, speak, stop }: {
         recorder.record();
         recording.current = true;
         setQuestion('');
+        setAnswer('');
+        setTts('');
+        setSource('');
+        setDetectedLanguage(undefined);
         setListening(true);
         setStatus('Listening…');
-        expiry.current = setTimeout(() => finishRecording(language), 25000);
+        expiry.current = setTimeout(finishRecording, 25000);
       } catch (cause) {
         await setAudioModeAsync({ allowsRecording: false });
         throw cause;
@@ -253,8 +293,10 @@ export default function Live({ settings, speak, stop }: {
   function ask(historical: boolean) {
     void task(async () => {
       const draft = question.trim();
+      const language = detectedLanguage ?? (/[\u0600-\u06ff]/.test(draft) ? 'ar' : 'en');
       const current = generation.current;
       if (!server || !draft) return;
+      interactionLanguage.current = language;
       const active = camera.current;
       if (!historical && !active?.session) throw new Error('Start the live camera before asking about its current view.');
       const token = await memorySession(server);
@@ -263,8 +305,14 @@ export default function Live({ settings, speak, stop }: {
       setTts('');
       setSource('');
       setStatus(historical ? 'Searching saved observations…' : 'Analyzing the current camera view…');
+      if (active && sampling) await setAutoAnalysis(false);
       const path = historical ? '/memory/ask' : '/live/' + active!.session!.id + '/question';
-      const result = await postJSON<Answer>(server, path, token, { question: draft, language }, 200000);
+      let result: Answer;
+      try {
+        result = await postJSON<Answer>(server, path, token, { question: draft, language }, 200000);
+      } finally {
+        if (active && camera.current === active) await setAutoAnalysis(true).catch(() => {});
+      }
       if (!alive.current || generation.current !== current) return;
       if (!result.answer) {
         if (result.scene_status === 'disabled') throw new Error('Enable Qwen on the backend to ask about the camera view.');
@@ -277,35 +325,58 @@ export default function Live({ settings, speak, stop }: {
       setAnswerLanguage(language);
       setSource(result.source?.observed_at ?? '');
       setStatus(result.status === 'not_found' ? 'No matching frame was found.' : 'Answer ready.');
-      if (settings.autoSpeak && result.tts_text) speak(result.tts_text, language);
+      if (result.tts_text || result.answer) speak(result.tts_text || result.answer, language);
     });
   }
 
-  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.page}>
-    <Text accessibilityRole="header" style={s.title}>Live camera</Text>
-    <Card>
-      {streamURL && <RTCView accessibilityLabel="Live camera preview" streamURL={streamURL}
-        style={{ height: 220, borderRadius: 12 }} objectFit="contain" />}
-      {session ? <>
+  function changeConsent(enabled: boolean) {
+    const active = camera.current;
+    if (!active?.session) return;
+    void task(async () => {
+      const result = await postJSON<{ storage_consent: boolean; sampling: boolean }>(
+        server, '/live/' + active.session!.id + '/consent', active.token, { enabled });
+      if (camera.current !== active) return;
+      setConsent(result.storage_consent);
+      setSampling(result.sampling);
+      speak(result.storage_consent ? 'Saving is on.' : 'Saving is off.', 'en');
+    });
+  }
+
+  return <View style={{ flex: 1 }}>
+    <View style={{ padding: 16, gap: 8 }}>
+      {!session ? <Button title="Start Assistant" busy={busy} onPress={startCamera}
+        hint="Starts the camera and live stream. Saving stays off." />
+        : <>
+          <Button title={listening ? 'Stop recording' : 'Record question'} disabled={busy || !connected.current}
+            hint={listening ? 'Transcribes your question so you can confirm it' : 'Records an English or Arabic question'}
+            onPress={() => { if (listening) finishRecording(); else startRecording(); }} />
+          {!busy && !listening && !!question.trim() && !answer &&
+            <Button title="Ask question" onPress={() => ask(false)} hint="Submits the transcript about the camera view" />}
+          <Button title="Stop Assistant" secondary hint="Stops the camera and microphone"
+            onPress={() => { closeCamera(); cancelAudio(); stop(); setStatus('Assistant stopped.'); AccessibilityInfo.announceForAccessibility('Assistant stopped.'); }} />
+          <View style={s.row}>
+            <Switch value={consent} disabled={busy || listening} onValueChange={changeConsent}
+              accessibilityLabel="Save camera observations" accessibilityHint="Enables saving useful face-blurred frames" />
+            <Body>{consent ? 'Saving is on' : 'Saving is off'}</Body>
+          </View>
+        </>}
+    </View>
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.page}>
+      {session && camera.current && <Card>
+        <JpegCamera key={session.id} server={server} id={session.id} token={camera.current.token} onStatus={reportCamera} />
         <Heading>Dashboard pairing code</Heading>
         <Text selectable accessibilityLabel="Dashboard pairing code">{session.view_code}</Text>
-        <Body>Share this code only with the person viewing your camera.</Body>
         <Body>{analysisStatus}</Body>
-        <Button title={sampling ? 'Pause automatic analysis' : 'Resume automatic analysis'}
-          secondary disabled={busy || listening} onPress={() => void task(() => setAutoAnalysis(!sampling))} />
-        <Button title="Stop camera" onPress={() => { closeCamera(); setStatus('Camera stopped.'); }} />
-      </> : <Button title="Start live camera" busy={busy} disabled={listening} onPress={startCamera} />}
-    </Card>
-    <Card>
-      <Heading>Ask a question</Heading>
-      <View style={s.row}>
-        <Button title="English" secondary={language !== 'en'} disabled={listening || busy} onPress={() => setLanguage('en')} />
-        <Button title="Arabic" secondary={language !== 'ar'} disabled={listening || busy} onPress={() => setLanguage('ar')} />
-      </View>
-      <Button title={listening ? 'Stop recording' : 'Record question'} disabled={busy}
-        onPress={() => { if (listening) finishRecording(language); else startRecording(); }} />
+        {obstacleNotice ? <Notice text={obstacleNotice} /> : null}
+        <Body>Obstacle alerts use the camera view. Keep using your usual mobility aid.</Body>
+        {warning ? <Notice text={warning} /> : null}
+        {!sampling && !busy && !listening && <Button title="Resume automatic analysis" secondary
+          onPress={() => void task(() => setAutoAnalysis(true))} />}
+      </Card>}
+      <Card>
+      <Heading>Question and answer</Heading>
       <TextInput accessibilityLabel="Question transcript" multiline style={s.input} maxLength={500}
-        placeholder="Speak or type a question" value={question} onChangeText={setQuestion} editable={!busy && !listening} />
+        placeholder="Speak or type a question" value={question} onChangeText={value => { setQuestion(value); setDetectedLanguage(undefined); }} editable={!busy && !listening} />
       <Button title="Ask about current scene" disabled={!session || !question.trim() || busy || listening}
         onPress={() => ask(false)} />
       <Button title="Ask about history" secondary disabled={!question.trim() || busy || listening}
@@ -318,5 +389,6 @@ export default function Live({ settings, speak, stop }: {
         <Button title="Stop reading" secondary onPress={stop} />
       </>}
     </Card>
-  </ScrollView>;
+    </ScrollView>
+  </View>;
 }

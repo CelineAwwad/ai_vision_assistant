@@ -115,7 +115,7 @@ def test_memory_does_not_fall_back_to_unscoped_history(scope):
 def test_duplicate_uses_only_previous_frame(scope, stream, edit):
     previous = jpeg()
     current = jpeg(edit) if edit else previous
-    with patch("app.memory.engine") as db:
+    with patch("app.memory.engine") as db, patch("app.memory.blur_faces", return_value=current):
         conn = db.begin.return_value.__enter__.return_value
         conn.execute.side_effect = [MagicMock(), MagicMock(**{"scalar.return_value": previous})]
         result, saved = memory.process_and_store(scope, stream, current, "image/png" if edit else "image/jpeg")
@@ -124,7 +124,8 @@ def test_duplicate_uses_only_previous_frame(scope, stream, edit):
 
 
 def test_uninformative_frame_is_not_saved(scope):
-    with patch("app.memory.engine") as db, patch("app.memory.process_image", return_value={
+    with patch("app.memory.engine") as db, patch("app.memory.blur_faces", return_value=b"image"), \
+         patch("app.memory.process_image", return_value={
         "status": "processed", "scene_description": None, "text": [], "objects": [],
     }) as process:
         conn = db.begin.return_value.__enter__.return_value
@@ -135,10 +136,11 @@ def test_uninformative_frame_is_not_saved(scope):
     assert row is None and conn.execute.call_count == 2
 
 
-def test_new_frame_stores_original_and_structured_evidence(scope):
+def test_new_frame_stores_privacy_protected_image_and_structured_evidence(scope):
     ocr = [{"text": "Library"}]
     objects = [{"label": "door"}]
-    with patch("app.memory.engine") as db, patch("app.memory.process_image", return_value={
+    with patch("app.memory.engine") as db, patch("app.memory.blur_faces", return_value=b"protected"), \
+         patch("app.memory.process_image", return_value={
         "status": "processed", "scene_description": "A doorway", "text": ocr, "objects": objects,
     }):
         conn = db.begin.return_value.__enter__.return_value
@@ -147,5 +149,5 @@ def test_new_frame_stores_original_and_structured_evidence(scope):
         conn.execute.side_effect = [MagicMock(), MagicMock(**{"scalar.return_value": None}), insert]
         _, saved = memory.process_and_store(scope, "manual", b"image", "image/jpeg")
     params = conn.execute.call_args.args[1]
-    assert (params["scope"], params["image"], params["tokens"]) == (scope, b"image", "a doorway library door")
+    assert (params["scope"], params["image"], params["tokens"]) == (scope, b"protected", "a doorway library door")
     assert saved["id"] == 10
