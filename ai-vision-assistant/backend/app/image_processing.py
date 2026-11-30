@@ -173,3 +173,24 @@ def evaluate_frame(
 
 
 
+
+
+def improve_mild_darkness(image_bytes, quality, *, blur_threshold=100.0,
+                          min_brightness=40.0, max_brightness=220.0):
+    """Try one bounded gamma correction on a sharp, moderately underexposed frame."""
+    if quality["reasons"] != ["too_dark"] or quality["brightness"] < 25:
+        return image_bytes, quality
+    image = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        return image_bytes, quality
+    table = np.rint(255 * (np.arange(256) / 255) ** 0.70).astype(np.uint8)
+    # Use a lossless temporary image so the retry cannot improve merely by re-encoding.
+    ok, encoded = cv2.imencode(".png", cv2.LUT(image, table))
+    if not ok:
+        return image_bytes, quality
+    candidate = encoded.tobytes()
+    improved = evaluate_frame(candidate, blur_threshold=blur_threshold,
+                              min_brightness=min_brightness, max_brightness=max_brightness)
+    if not improved["should_process"] or improved["brightness"] <= quality["brightness"]:
+        return image_bytes, quality
+    return candidate, {**improved, "enhanced": "gamma"}

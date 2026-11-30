@@ -1,5 +1,6 @@
 """Minimal backend; additional features will be implemented incrementally."""
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from PIL import Image, UnidentifiedImageError
@@ -13,14 +14,20 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from app.transcription import InvalidAudio, transcribe_recording
-from app import live, memory
+from app import live, memory, retention
 from app.inference import inference_lock as _inference_lock, run_inference, interactive_inference
 
 @asynccontextmanager
 async def lifespan(app):
+    days = retention.retention_days() if memory.enabled() else 0
+    cleanup = asyncio.create_task(retention.cleanup_periodically(days)) if days else None
     try:
         yield
     finally:
+        if cleanup is not None:
+            cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup
         await live.shutdown()
 
 

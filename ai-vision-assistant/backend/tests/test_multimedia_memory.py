@@ -51,6 +51,9 @@ def test_scope_required_and_hashed(scope):
     ("When did I see the library sign?", "مكتبة"),
     ("Find the image where there was a backpack.", "rucksack"),
     ("شو مكتوب على الباب؟", "door"),
+    ("What vehicle did I see?", "car"),
+    ("What entrance did I pass?", "door"),
+    ("شو المركبة؟", "car"),
 ])
 def test_content_query_aliases(query, required):
     assert required in memory.search_expression(query)
@@ -66,7 +69,8 @@ def test_time_and_scope_sent_to_storage(scope):
                       params={"since": "2026-11-21T12:00"}).status_code == 400
 
 
-def test_historical_question_needs_matching_frame(scope):
+def test_historical_question_needs_matching_frame(scope, monkeypatch):
+    monkeypatch.setenv("VLM_ENABLED", "false")
     with patch("app.memory.query_frames", return_value=[]) as query, patch("app.memory.describe_scene") as qwen:
         response = client.post("/memory/ask", headers=HEADERS, json={"question": "What did the sign say?"})
     assert response.json()["status"] == "not_found"
@@ -151,3 +155,53 @@ def test_new_frame_stores_privacy_protected_image_and_structured_evidence(scope)
     params = conn.execute.call_args.args[1]
     assert (params["scope"], params["image"], params["tokens"]) == (scope, b"protected", "a doorway library door")
     assert saved["id"] == 10
+
+@pytest.mark.parametrize(("question", "selection", "expected"), [
+    ("What did I use for transport?", "77", 77),
+    ("شو كان وسيلة النقل؟", "77", 77),
+    ("What was the weather?", "0", None),
+    ("شو كان بالمطبخ؟", "999", None),
+    ("What transport was there?", "true", None),
+])
+def test_qwen_ranking_is_bounded_and_rechecks_scope(scope, monkeypatch, question, selection, expected):
+    monkeypatch.setenv("VLM_ENABLED", "true")
+    candidate = {"id": 77, "scene_description": "A parked sedan", "ocr": [],
+                 "objects_detected": [{"label": "car"}]}
+    with patch.object(memory, "query_frames", side_effect=[[], [candidate], [candidate]]) as query, \
+            patch.object(memory, "request_model", return_value=selection) as model:
+        results = memory.find_frames(scope, question, AT, None, image=True, limit=1)
+    assert query.call_args_list[1].args == (scope, "", AT, None)
+    assert query.call_args_list[1].kwargs == {"limit": 8}
+    if expected is None:
+        assert results == []
+        assert query.call_count == 2
+    else:
+        assert results == [candidate]
+        assert query.call_args.args == (scope, "", AT, None)
+        assert query.call_args.kwargs == {"frame_id": expected, "image": True, "limit": 1}
+    assert model.call_args.kwargs == {"timeout": 8, "max_tokens": 12}
+
+
+def test_enhancement_uses_privacy_copy_and_stores_it_unchanged(scope):
+    import numpy as np
+    protected_image = Image.fromarray(np.tile(np.array([16, 50], dtype=np.uint8), (96, 48)))
+    output = BytesIO()
+    protected_image.save(output, "PNG")
+    protected = output.getvalue()
+    original = b"unprocessed camera frame"
+    with patch.object(memory, "blur_faces", return_value=protected) as privacy, \
+            patch.object(memory, "engine") as database, \
+            patch("app.pipeline.detect_objects", return_value=[{"label": "car"}]) as yolo, \
+            patch("app.pipeline.extract_text", return_value=[]), \
+            patch("app.pipeline.is_enabled", return_value=False):
+        conn = database.begin.return_value.__enter__.return_value
+        conn.execute.side_effect = [
+            MagicMock(), MagicMock(**{"scalar.return_value": None}),
+            MagicMock(**{"mappings.return_value.one.return_value": {"id": 1}}),
+        ]
+        result, stored = memory.process_and_store(scope, "camera:test", original, "image/png")
+    privacy.assert_called_once_with(original)
+    assert result["quality"]["enhanced"] == "gamma" and result["text"] == []
+    assert yolo.call_args.args[0] not in {original, protected}
+    assert stored["id"] == 1
+    assert conn.execute.call_args.args[1]["image"] == protected

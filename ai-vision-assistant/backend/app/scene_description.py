@@ -130,13 +130,18 @@ def describe_scene(
 
 
 def request_vision(image_bytes, media, prompt, *, timeout=180, max_tokens=160):
+    content = [
+        {'type': 'image_url', 'image_url': {'url': 'data:' + media + ';base64,'
+                                           + base64.b64encode(image_bytes).decode('ascii')}},
+        {'type': 'text', 'text': prompt},
+    ]
+    return request_model(content, timeout=timeout, max_tokens=max_tokens)
+
+
+def request_model(content, *, timeout, max_tokens):
     payload = {
         'model': os.getenv('VLM_MODEL', 'qwen2.5-vl-3b'),
-        'messages': [{'role': 'user', 'content': [
-            {'type': 'image_url', 'image_url': {'url': 'data:' + media + ';base64,'
-                                               + base64.b64encode(image_bytes).decode('ascii')}},
-            {'type': 'text', 'text': prompt},
-        ]}],
+        'messages': [{'role': 'user', 'content': content}],
         'max_tokens': max_tokens,
         'temperature': 0,
         'stream': False,

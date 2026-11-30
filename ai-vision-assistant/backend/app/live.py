@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.inference import run_inference, interactive_inference, interactive_slot
 from app.memory import HistoricalQuestion, ask, enabled as memory_enabled, process_and_store, relative_time, scope_for, session_scope, words
-from app.image_processing import evaluate_frame
+from app.image_processing import evaluate_frame, improve_mild_darkness
 from app.obstacle import assess_obstacle
 from app.pipeline import process_image
 from app.privacy import blur_faces
@@ -201,6 +201,8 @@ async def analyze(room_id: str, room: Room, image: bytes, observed_at):
         quality = await run_in_threadpool(evaluate_frame, image, previous_frame=room.previous_sample)
         if room.questions or not room.sampling or interactive_slot.locked() or rooms.get(room_id) is not room:
             return
+        if quality.get("reasons") == ["too_dark"]:
+            _, quality = await run_in_threadpool(improve_mild_darkness, image, quality)
         if room.candidate and (datetime.now(timezone.utc) - room.candidate[1]).total_seconds() > FRAME_MAX_AGE:
             room.candidate = None
         if quality["should_process"]:
