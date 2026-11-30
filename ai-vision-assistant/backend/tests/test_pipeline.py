@@ -149,3 +149,22 @@ def test_empty_detections_are_successful_processing(clear_frame, inference):
 def test_frame_history_is_not_shared_between_calls(clear_frame, inference):
     assert process_image(clear_frame, previous_frame=clear_frame)['status'] == 'skipped'
     assert process_image(clear_frame)['status'] == 'processed'
+
+def test_sharp_dark_frame_runs_inference_without_inventing_ocr():
+    import cv2
+    import numpy as np
+    from unittest.mock import patch
+
+    frame = np.tile(np.array([16, 50], dtype=np.uint8), (96, 48))
+    ok, raw = cv2.imencode(".png", frame)
+    assert ok
+    image = raw.tobytes()
+    with patch("app.pipeline.detect_objects", return_value=[]), \
+            patch("app.pipeline.extract_text", return_value=[]) as ocr, \
+            patch("app.pipeline.is_enabled", return_value=False):
+        result = process_image(image)
+    assert result["status"] == "processed"
+    assert result["quality"]["enhanced"] == "gamma"
+    assert result["quality"]["brightness"] >= 40
+    assert ocr.call_args.args[0] != image
+    assert result["text"] == []

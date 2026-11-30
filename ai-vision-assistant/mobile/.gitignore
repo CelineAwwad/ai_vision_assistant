@@ -1,0 +1,8 @@
+node_modules/
+.expo/
+dist/
+.env
+*.tsbuildinfo
+.test-build/
+/android/
+/ios/

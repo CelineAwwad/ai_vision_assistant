@@ -63,6 +63,23 @@ def test_transcription_rejects_requests_during_vision_inference():
     transcribe.assert_not_called()
 
 
+def test_whisper_allocator_error_is_reported_as_low_memory():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import numpy as np
+
+    fixture = SimpleNamespace(WhisperModel=Mock(side_effect=RuntimeError(
+        "mkl_malloc: failed to allocate memory")))
+    with (
+        patch.dict("sys.modules", {"faster_whisper": fixture}),
+        patch("app.transcription.decode_recording", return_value=np.ones(100)),
+        patch("app.transcription.available_memory_bytes", return_value=None),
+    ):
+        response = client.post("/transcribe", files={"file": ("clip", b"audio", "audio/mp4")})
+    assert response.status_code == 503
+    assert "RAM" in response.json()["detail"]
+
+
 def test_question_uses_original_image_with_available_evidence(monkeypatch):
     monkeypatch.setenv("VLM_ENABLED", "true")
     detected = [{"label": "chair", "box": [1, 2, 3, 4]}]
@@ -96,3 +113,26 @@ def test_question_answer_does_not_create_history():
     save.assert_not_called()
     assert response.json()["storage_status"] == "not_saved"
     assert response.json()["tts_text"] == "Blue."
+
+def test_multilingual_auto_detection_rejects_uncertain_speech(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import numpy as np
+    from app import transcription
+
+    monkeypatch.setattr(transcription, "decode_recording", lambda _: np.ones(12))
+    monkeypatch.setattr(transcription, "available_memory_bytes", lambda: None)
+    model = Mock()
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=Mock(return_value=model)))
+    for language, sentence, confidence, expected in (
+        ("en", "What is in front of me?", .95, "en"),
+        ("ar", "شو في قدامي؟", .9, "ar"),
+        ("en", "Uncertain", .2, None),
+        ("fr", "Bonjour", .99, None),
+    ):
+        model.transcribe.return_value = ([SimpleNamespace(text=sentence, avg_logprob=-.2, no_speech_prob=.1)],
+                                         SimpleNamespace(language=language, language_probability=confidence))
+        result = transcription.transcribe_recording(b"audio", "auto")
+        assert model.transcribe.call_args.kwargs["language"] is None
+        assert result == {"text": sentence if expected else "", "language": expected}

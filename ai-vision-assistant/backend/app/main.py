@@ -1,4 +1,7 @@
 """Minimal backend; additional features will be implemented incrementally."""
+import asyncio
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from PIL import Image, UnidentifiedImageError
 from io import BytesIO
@@ -6,15 +9,31 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from app.database import engine, save_observation
 from app.pipeline import process_image
+from app.privacy import PrivacyUnavailable
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from app.transcription import InvalidAudio, transcribe_recording
-from app import memory
-from app.inference import inference_lock as _inference_lock, run_inference
+from app import live, memory, retention
+from app.inference import inference_lock as _inference_lock, run_inference, interactive_inference
 
-app = FastAPI(title="AI Vision Assistant API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app):
+    days = retention.retention_days() if memory.enabled() else 0
+    cleanup = asyncio.create_task(retention.cleanup_periodically(days)) if days else None
+    try:
+        yield
+    finally:
+        if cleanup is not None:
+            cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup
+        await live.shutdown()
+
+
+app = FastAPI(title="AI Vision Assistant API", version="0.1.0", lifespan=lifespan)
 app.include_router(memory.router)
+app.include_router(live.router)
 
 # Local web development only. Restrict origins when deployed.
 app.add_middleware(
@@ -52,12 +71,12 @@ def get_observations():
 
 
 @app.post("/transcribe")
-async def transcribe(file: UploadFile = File(...), language: str = Form("auto")):
+async def transcribe(file: UploadFile = File(...), language: str = Form("auto"), live_question: bool = Form(False)):
     if language not in {"auto", "en", "ar"}:
         raise HTTPException(status_code=400, detail="Choose automatic, English, or Arabic.")
     media = (file.content_type or "").split(";", 1)[0].lower()
     if media not in {"audio/webm", "audio/ogg", "audio/mp4", "audio/wav", "audio/x-wav",
-                     "video/webm", "video/mp4", "application/ogg"}:
+                     "video/webm", "video/mp4", "application/ogg", "audio/m4a", "audio/x-m4a"}:
         raise HTTPException(status_code=415, detail="Use WebM, Ogg, MP4, or WAV audio.")
     maximum = 5 * 1024 * 1024
     audio = await file.read(maximum + 1)
@@ -66,7 +85,8 @@ async def transcribe(file: UploadFile = File(...), language: str = Form("auto"))
     if not audio:
         raise HTTPException(status_code=400, detail="No audio was recorded.")
     try:
-        return await run_in_threadpool(run_inference, transcribe_recording, audio, language)
+        guard = interactive_inference if live_question else run_inference
+        return await run_in_threadpool(guard, transcribe_recording, audio, language)
     except HTTPException:
         raise
     except InvalidAudio as exc:
@@ -147,6 +167,8 @@ async def upload_frame(
             processing, observation = await run_in_threadpool(
                 run_inference, memory.process_and_store, scope, stream, contents, media
             )
+        except PrivacyUnavailable as exc:
+            raise HTTPException(503, "Face privacy unavailable. The image was not saved.") from exc
         except SQLAlchemyError as exc:
             raise memory.unavailable() from exc
     response = {

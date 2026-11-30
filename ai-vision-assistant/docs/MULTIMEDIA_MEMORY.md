@@ -85,12 +85,23 @@ using memory on a network, use HTTPS and replace tab tokens with authenticated
 user or session ownership. The legacy observation endpoint has no ownership
 data and should remain local.
 
-Suggested default after review is seven days for camera frames, with explicit
-deletion available sooner. Automatic deletion is not implemented. After approving
-a cutoff, a session owner can explicitly call `DELETE /memory/frames?before=`
-with an ISO 8601 timestamp and their session header, or
-`DELETE /memory/frames/{id}` for one stored frame. Cascading deletion removes
-historical answers tied to that frame. Both actions exclude legacy observations.
+Camera retention is off by default (MEMORY_RETENTION_DAYS=0). To opt into
+the proposed seven-day policy, set MEMORY_RETENTION_DAYS=7 and enable memory
+before starting FastAPI. The backend schedules a cleanup immediately at
+startup and then every hour. Each run removes up to 250 camera-memory frames
+strictly older than the UTC cutoff in one transaction. Backlogs are
+processed over subsequent runs. The log reports counts and cutoffs.
+Linked historical answers are removed by the existing foreign-key cascade.
+Manual uploads and legacy observations are outside this policy.
+
+A session owner can explicitly call DELETE /memory/frames?before= with an
+ISO 8601 timestamp and their session header, or DELETE /memory/frames/{id}
+for one stored frame. Both actions exclude legacy observations.
+
+Content queries try PostgreSQL full-text search with English/Arabic aliases
+first. With Qwen enabled, an unmatched content query can check up to eight
+recent metadata summaries from the same session and requested time range.
+Relative-time questions still select the closest saved timestamp.
 
 ## Manual checks
 

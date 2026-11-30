@@ -1,6 +1,6 @@
 """Reusable CPU image pipeline, independent of HTTP and database storage."""
 
-from app.image_processing import evaluate_frame
+from app.image_processing import evaluate_frame, improve_mild_darkness
 from app.object_detection import detect_objects
 from app.ocr import extract_text
 from app.scene_description import describe_scene, is_enabled
@@ -16,6 +16,8 @@ def process_image(
     duplicate_difference: int = 5,
     question: str | None = None,
     language: str = "en",
+    describe: bool = True,
+    on_evidence=None,
 ) -> dict:
     """Filter encoded image bytes, then run the existing CPU YOLO and EasyOCR stages.
 
@@ -50,6 +52,11 @@ def process_image(
             max_brightness=max_brightness,
             duplicate_difference=duplicate_difference,
         )
+        if not result["quality"]["should_process"] and result["quality"].get("reasons") == ["too_dark"]:
+            image_bytes, result["quality"] = improve_mild_darkness(
+                image_bytes, result["quality"], blur_threshold=blur_threshold,
+                min_brightness=min_brightness, max_brightness=max_brightness,
+            )
     except Exception as exc:
         result["errors"].append({"stage": "quality", "type": type(exc).__name__, "message": str(exc)})
         return result
@@ -67,7 +74,9 @@ def process_image(
             result["errors"].append({"stage": stage, "type": type(exc).__name__, "message": str(exc)})
     failures = len(result["errors"])
     result["status"] = "processed" if failures == 0 else "partial" if failures == 1 else "error"
-    if vlm_enabled and (result["status"] == "processed" or question is not None):
+    if on_evidence is not None:
+        on_evidence(result)
+    if describe and vlm_enabled and (result["status"] == "processed" or question is not None):
         try:
             evidence = {"objects": result["objects"], "text": result["text"]}
             if question is not None:
