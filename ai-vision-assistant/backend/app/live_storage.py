@@ -1,5 +1,7 @@
 """Bounded binary snapshots and repeated-question answers for live sessions."""
 import os
+import logging
+import httpx
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
@@ -8,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import engine
 from app.inference import run_inference
-from app.scene_description import describe_scene, is_enabled
+from app.scene_description import describe_scene, is_enabled, SceneBusyError
 from app.pipeline import requests_text
 from app.ocr import extract_text
 
@@ -122,7 +124,16 @@ def question(code: str, frame_id: int, request: Question):
         return {"answer": answer, "cached": False, "captured_at": row["captured_at"], "question_saved": saved}
     except HTTPException:
         raise
+    except SceneBusyError as exc:
+        raise HTTPException(503, "Inference is busy. Try again shortly.") from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(503, "The vision model took too long. Please ask again.") from exc
+    except httpx.ConnectError as exc:
+        raise HTTPException(503, "Cannot connect to Qwen. Start the local vision server.") from exc
+    except MemoryError as exc:
+        raise HTTPException(503, "Not enough available RAM for the vision model. Close unused apps and retry.") from exc
     except SQLAlchemyError as exc:
         raise HTTPException(503, "Saved frames are unavailable. Check the database and live-frame migration.") from exc
     except Exception as exc:
+        logging.getLogger(__name__).exception("Saved-frame vision request failed")
         raise HTTPException(503, "The vision model could not answer. Please try again.") from exc

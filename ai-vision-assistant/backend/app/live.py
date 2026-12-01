@@ -108,11 +108,6 @@ async def publish(socket: WebSocket, detect: bool = True, alerts: bool = False):
                 except (ValueError, AttributeError):
                     await socket.close(1003, "Invalid camera control")
                     break
-                if question_active and warning_task is not None:
-                    warning_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await warning_task
-                    warning_task = None
                 continue
             frame = message.get("bytes")
             if not frame or not valid_frame(frame):
@@ -145,10 +140,10 @@ async def publish(socket: WebSocket, detect: bool = True, alerts: bool = False):
                 if monotonic() - warning_started <= 10:
                     reply.update(result, warning_age=monotonic() - warning_started)
                 warning_task = None
-            if alerts and not question_active and warning_task is None and monotonic() >= next_warning:
+            if alerts and warning_task is None and monotonic() >= next_warning:
                 warning_started = monotonic()
                 warning_task = asyncio.create_task(inspect_hazards(frame))
-                next_warning = monotonic() + 10
+                next_warning = monotonic() + 2
             if detection is not None and detection.done():
                 reply.update(detection.result())
                 detection = None

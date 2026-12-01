@@ -1,21 +1,68 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Linking, ScrollView, StyleSheet, Text, View, Pressable, useWindowDimensions } from 'react-native';
+import { AppState, Linking, Modal, ScrollView, StyleSheet, Text, View, Pressable, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { File } from 'expo-file-system';
+import { useAudioPlayer } from 'expo-audio';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
-import { Body, Button, Card, Notice, s } from '../components/ui';
+import { Button, colors, Notice } from '../components/ui';
 import { VoiceQuestion } from '../components/VoiceQuestion';
 import { normalizeServer } from '../services/api';
 import type { Settings } from '../types';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 type Props = { settings: Settings; stop: () => void };
 
-export default function Live({ settings, stop }: Props) {
+export default function Live({ settings, stop, launch }: Props & { launch: { pending: boolean } }) {
+  const insets = useSafeAreaInsets();
   const [permission, requestPermission] = useCameraPermissions();
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState('');
   const permissionPrompt = useRef(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const cameraPermission = useRef({ permission, requestPermission });
+  cameraPermission.current = { permission, requestPermission };
+  const cancelStartup = useRef<() => void>(() => { launch.pending = false; });
+  useEffect(() => {
+    if (!launch.pending || !settings.server) return;
+    let active = true;
+    let remaining = 3;
+    let awaitingForeground = false;
+    const start = () => {
+      if (!active) return;
+      awaitingForeground = false;
+      stop(); setMessage(''); setRunning(true);
+    };
+    setCountdown(remaining);
+    const interval = setInterval(() => { remaining -= 1; if (active) setCountdown(Math.max(0, remaining)); }, 1000);
+    const timer = setTimeout(() => {
+      clearInterval(interval);
+      launch.pending = false;
+      setCountdown(null);
+      if (AppState.currentState !== 'active') return;
+      void (async () => {
+        try {
+          const current = cameraPermission.current;
+          const access = current.permission?.granted ? current.permission : await current.requestPermission();
+          if (!active) return;
+          if (!access.granted) { setMessage('Allow camera access to start Live.'); return; }
+          if (AppState.currentState !== 'active') { awaitingForeground = true; return; }
+          start();
+        } catch { if (active) setMessage('Could not start the camera. Check permissions and try again.'); }
+      })();
+    }, 3000);
+    const cancel = () => {
+      active = false; launch.pending = false;
+      clearTimeout(timer); clearInterval(interval); setCountdown(null);
+    };
+    cancelStartup.current = cancel;
+    const subscription = AppState.addEventListener('change', state => {
+      // Once the timer has fired, allow the native permission prompt to finish.
+      if (state === 'background' || (state !== 'active' && launch.pending)) cancel();
+      else if (state === 'active' && awaitingForeground) start();
+    });
+    return () => { active = false; launch.pending = false; clearTimeout(timer); clearInterval(interval); subscription.remove(); };
+  }, [launch, settings.server, stop]);
   const finish = useCallback((reason: string) => {
     setRunning(false);
     setMessage(reason);
@@ -29,27 +76,39 @@ export default function Live({ settings, stop }: Props) {
     return () => listener.remove();
   }, [finish, running]);
 
-  return <View style={{ flex: 1 }}><ScrollView contentContainerStyle={styles.page}>
-    <Text accessibilityRole="header" style={s.title}>Live camera</Text>
-    {running ? <LiveSession permissionPrompt={permissionPrompt} settings={settings} finish={finish} /> : <Card>
-      <View style={styles.intro}><Ionicons name="videocam-outline" color="#BBF4DF" size={46} accessible={false} />
-        <Text style={styles.introTitle}>Ask about your surroundings</Text>
-        <Text style={styles.introText}>Start the camera and microphone, then ask aloud. You’ll hear an answer when you pause.</Text></View>
-      {!settings.server && <Body>Add your server address in Settings first.</Body>}
+  if (running) return <LiveSession permissionPrompt={permissionPrompt} settings={settings} finish={finish}
+    onEnd={() => { stop(); finish('Live camera stopped.'); }} />;
+  return <View style={styles.screen}>
+    <ScrollView contentContainerStyle={[styles.welcome, { paddingTop: insets.top + 40, paddingBottom: insets.bottom + 110 }]}>
+      <View style={styles.welcomeMark}><Ionicons name="aperture-outline" size={50} color="#9DEAE1" /></View>
+      <Text style={styles.eyebrow}>AI VISION · LIVE</Text>
+      <Text accessibilityRole="header" style={styles.introTitle}>Your world,
+out loud.</Text>
+      <Text style={styles.introText}>Point your camera and ask a question. The voice circle lights up when your phone hears you.</Text>
+      {!settings.server && <Text style={styles.introText}>Add your server address in Settings first.</Text>}
+      {countdown !== null && <View style={{ gap: 12 }}>
+        <Text accessibilityLiveRegion="polite" style={styles.introText}>Starting Live in {countdown} seconds…</Text>
+        <Button title="Cancel automatic start" secondary onPress={() => cancelStartup.current()} />
+      </View>}
       {permission?.granted
-        ? <Button title="Start camera and microphone" disabled={!settings.server} onPress={() => { stop(); setMessage(''); setRunning(true); }} />
+        ? <Button title="Start live camera" disabled={!settings.server} onPress={() => { cancelStartup.current(); stop(); setMessage(''); setRunning(true); }} />
         : <Button title={permission?.canAskAgain === false ? 'Open camera settings' : 'Allow camera access'} disabled={!permission}
-            onPress={() => { void (permission?.canAskAgain === false ? Linking.openSettings() : requestPermission())
+            onPress={() => { cancelStartup.current(); void (permission?.canAskAgain === false ? Linking.openSettings() : requestPermission())
               .catch(() => setMessage('Could not open camera permissions. Check iPhone Settings.')); }} />}
+      <Text style={styles.small}>Camera and microphone start together. English and Arabic are detected automatically.</Text>
       <Notice text={message} />
-    </Card>}
     </ScrollView>
-    {running && <View style={styles.footer}><Button title="End live session" onPress={() => { stop(); finish('Live camera stopped.'); }} /></View>}
   </View>;
+
 }
 
-function LiveSession({ settings, finish, permissionPrompt }: Omit<Props, 'stop'> & { finish: (reason: string) => void; permissionPrompt: React.RefObject<boolean> }) {
+function LiveSession({ settings, finish, permissionPrompt, onEnd }: Omit<Props, 'stop'> & { onEnd: () => void; finish: (reason: string) => void; permissionPrompt: React.RefObject<boolean> }) {
   const camera = useRef<CameraView>(null);
+  const alertPlayer = useAudioPlayer(require('../../assets/obstacle-alert.wav'));
+  const alertPlayerRef = useRef(alertPlayer);
+  alertPlayerRef.current = alertPlayer;
+  const voiceBusy = useRef(false);
+  const lastBeep = useRef(0);
   const [ready, setReady] = useState(false);
   const [code, setCode] = useState('');
   const latest = useRef<ArrayBuffer | null>(null);
@@ -58,8 +117,11 @@ function LiveSession({ settings, finish, permissionPrompt }: Omit<Props, 'stop'>
   const [warningStatus, setWarningStatus] = useState('Checking for visible obstacles');
   const [warning, setWarning] = useState<{ text: string; at: number } | null>(null);
   const connection = useRef<WebSocket | null>(null);
+  const detectedLanguage = useRef<'en' | 'ar'>('en');
+  const onLanguage = useCallback((language: 'en' | 'ar') => { detectedLanguage.current = language; }, []);
   const lastWarning = useRef({ text: '', at: 0 });
   const onBusy = useCallback((active: boolean) => {
+    voiceBusy.current = active;
     if (connection.current?.readyState === WebSocket.OPEN) connection.current.send(JSON.stringify({ type: 'question', active }));
   }, []);
   useEffect(() => {
@@ -67,7 +129,9 @@ function LiveSession({ settings, finish, permissionPrompt }: Omit<Props, 'stop'>
     const timer = setTimeout(() => setWarning(null), Math.max(0, 10000 - (Date.now() - warning.at)));
     return () => clearTimeout(timer);
   }, [warning]);
-  const { height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const { height, width } = useWindowDimensions();
+  const landscape = width > height;
   useEffect(() => {
     if (!ready) {
       const waiting = setTimeout(() => finish('Camera did not start. Please try again.'), 15000);
@@ -135,10 +199,19 @@ function LiveSession({ settings, finish, permissionPrompt }: Omit<Props, 'stop'>
         if (reply.storage_status === 'unavailable') setStorage('Frame saving unavailable. Check the database.');
         if (reply.warning_status) {
           setWarningStatus(reply.warning_status === 'checked' ? 'Checking periodically for visible obstacles' : 'Obstacle checks temporarily unavailable');
-          const labels: Record<string, string> = settings.language === 'ar'
+          const labels: Record<string, string> = detectedLanguage.current === 'ar'
             ? { closed_door: 'قد يكون هناك باب مغلق أمامك.', obstacle: 'قد يكون هناك عائق أمامك.', warning_sign: 'تظهر علامة تحذير في المشهد.' }
             : { closed_door: 'Possible closed door ahead.', obstacle: 'Possible obstacle ahead.', warning_sign: 'A warning sign is visible.' };
           const text = (reply.warnings as string[]).map(key => labels[key]).filter(Boolean).join(' ');
+          if (text && voiceBusy.current && (reply.warning_age || 0) < 10 && Date.now() - lastBeep.current > 8000) {
+            lastBeep.current = Date.now();
+            // A separate player: never change audio mode, stop speech, or touch recording.
+            const player = alertPlayerRef.current;
+            player.volume = 0.35;
+            void player.seekTo(0).then(() => { if (active) player.play(); }).catch(() => {
+              // Keep visual warnings and the active question working if playback fails.
+            });
+          }
           if (!text) setWarning(null);
           else if (text !== lastWarning.current.text || Date.now() - lastWarning.current.at > 20000) {
             const value = { text, at: Date.now() - (reply.warning_age || 0) * 1000 };
@@ -158,43 +231,70 @@ function LiveSession({ settings, finish, permissionPrompt }: Omit<Props, 'stop'>
       clearTimeout(next);
       clearTimeout(deadline);
       socket.close();
+      alertPlayerRef.current.pause();
       connection.current = null;
       latest.current = null;
     };
-  }, [ready, settings.server, settings.language, finish]);
+  }, [ready, settings.server, finish]);
 
-  return <>
-    <View style={styles.preview}>
-      <CameraView ref={camera} facing="back" pictureSize="640x480" animateShutter={false} mute
-        style={{ height: Math.min(360, height * 0.39), width: '100%' }} onCameraReady={() => setReady(true)}
-        onMountError={() => finish('Camera unavailable. Check camera permissions and try again.')} />
-      <View style={styles.cameraBar}>
-        <Text style={styles.cameraState}>{code ? 'Live camera on' : 'Connecting…'}</Text>
-        {!!code && <Pressable accessibilityRole="button" accessibilityState={{ expanded: sharing }} onPress={() => setSharing(v => !v)} style={styles.share}>
-          <Ionicons name="desktop-outline" color="white" size={18} /><Text style={styles.shareText}>Pair dashboard</Text>
-        </Pressable>}
+  return <View style={styles.screen}>
+    <CameraView ref={camera} facing="back" pictureSize="640x480" animateShutter={false} mute
+      style={StyleSheet.absoluteFill} onCameraReady={() => setReady(true)}
+      onMountError={() => finish('Camera unavailable. Check camera permissions and try again.')} />
+    <View pointerEvents="box-none" style={[styles.topOverlay, { top: insets.top + 12, left: Math.max(16, insets.left), right: Math.max(16, insets.right) }]}>
+      <View style={styles.topRow}>
+        <View style={styles.liveBadge}><View style={[styles.liveDot, !code && { backgroundColor: '#F6D99B' }]} /><Text style={styles.liveText}>{code ? 'LIVE VISION' : 'CONNECTING'}</Text></View>
+        <View style={styles.topActions}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Session details and dashboard pairing" onPress={() => setSharing(true)} style={styles.iconButton}><Ionicons name="information-circle-outline" size={25} color="white" /></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="End live session" onPress={onEnd} style={styles.endButton}><Ionicons name="close" size={22} color="white" /><Text style={styles.endText}>End</Text></Pressable>
+        </View>
       </View>
-      {sharing && <Text selectable accessibilityLabel={'Pairing code ' + code.split('').join(' ')} style={styles.pairCode}>{code}</Text>}
+      {!!warning && <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={[styles.warning, landscape && { maxWidth: '48%' }]}>
+        <Ionicons name="warning" size={26} color="#FFDA8B" /><Text style={styles.warningText}>{warning.text}</Text>
+      </View>}
     </View>
-    <Body>{storage}</Body>
-    <Body>{warningStatus}. Camera alerts can miss hazards. Use your usual mobility aid.</Body>
-    {!!warning && <View accessibilityRole="alert" style={{ backgroundColor: '#FFF0D4', padding: 18, borderRadius: 16 }}>
-      <Text style={{ fontSize: 22, fontWeight: '700', color: '#6B3600' }}>⚠ {warning.text}</Text>
-    </View>}
-    {!!code && <VoiceQuestion settings={settings} latest={latest} permissionPrompt={permissionPrompt} code={code} onBusy={onBusy} warning={warning} />}
-  </>;
+    <View pointerEvents="box-none" style={[styles.voiceDock, { bottom: insets.bottom + 86 }, landscape && { right: Math.max(16, insets.right), left: undefined, width: '46%', maxWidth: 380 }]}>
+      {!!code ? <VoiceQuestion overlay onLanguage={onLanguage} settings={settings} latest={latest} permissionPrompt={permissionPrompt} code={code} onBusy={onBusy} warning={warning} />
+        : <View style={styles.connecting}><Text style={styles.liveText}>Connecting your assistant…</Text><Text style={styles.small}>The microphone starts when the camera connects.</Text></View>}
+    </View>
+    <Modal visible={sharing} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setSharing(false)}>
+      <SafeAreaView style={styles.screen}>
+        <View style={styles.detailsHeader}><Text accessibilityRole="header" style={styles.detailsTitle}>Live session</Text><Pressable accessibilityRole="button" accessibilityLabel="Close session details" onPress={() => setSharing(false)} style={styles.iconButton}><Ionicons name="close" size={26} color="white" /></Pressable></View>
+        <ScrollView contentContainerStyle={styles.details}>
+          <Text style={styles.eyebrow}>PAIR YOUR DASHBOARD</Text>
+          <Text selectable style={styles.pairCode}>{code || 'Connecting…'}</Text>
+          <Text style={styles.introText}>Enter this code in the web dashboard to view this session.</Text>
+          <Text style={styles.eyebrow}>SAVED FRAMES</Text><Text style={styles.introText}>{storage}</Text>
+          <Text style={styles.eyebrow}>WARNINGS</Text><Text style={styles.introText}>{warningStatus}. Camera alerts can miss hazards. Use your usual mobility aid.</Text>
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  </View>;
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 18, gap: 14, paddingBottom: 24 },
-  footer: { paddingHorizontal: 18, paddingVertical: 10 },
-  intro: { backgroundColor: '#123C39', borderRadius: 18, padding: 22, gap: 14 },
-  introTitle: { color: 'white', fontSize: 25, fontWeight: '700' },
-  introText: { color: '#E1F3EC', fontSize: 17, lineHeight: 25 },
-  preview: { overflow: 'hidden', borderRadius: 20, backgroundColor: '#113733' },
-  cameraBar: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 14 },
-  cameraState: { color: '#B8F3D9', fontSize: 16, fontWeight: '700', paddingVertical: 12 },
-  share: { minHeight: 48, flexDirection: 'row', gap: 8, alignItems: 'center' },
-  shareText: { color: 'white', fontSize: 15 },
-  pairCode: { paddingHorizontal: 14, paddingBottom: 12, color: 'white', fontSize: 20, letterSpacing: 2 },
+  screen: { flex: 1, backgroundColor: colors.bg },
+  welcome: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 28, gap: 22 },
+  welcomeMark: { width: 88, height: 88, borderRadius: 28, backgroundColor: '#15383D', alignItems: 'center', justifyContent: 'center' },
+  eyebrow: { color: '#9DEAE1', fontSize: 12, letterSpacing: 2, fontWeight: '700' },
+  introTitle: { color: 'white', fontSize: 42, lineHeight: 48, fontWeight: '700', letterSpacing: -1.5 },
+  introText: { color: '#D2DEE8', fontSize: 17, lineHeight: 26 },
+  small: { color: '#B7C6D3', fontSize: 13, lineHeight: 20 },
+  topOverlay: { position: 'absolute', gap: 16 },
+  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  topActions: { flexDirection: 'row', gap: 8 },
+  liveBadge: { flexDirection: 'row', gap: 8, alignItems: 'center', borderRadius: 24, paddingHorizontal: 14, minHeight: 44, backgroundColor: 'rgba(7, 19, 31, 0.85)' },
+  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#80F1CB' },
+  liveText: { color: 'white', fontSize: 12, fontWeight: '700', letterSpacing: 1.4 },
+  iconButton: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 24, backgroundColor: 'rgba(7, 19, 31, 0.85)' },
+  endButton: { minHeight: 48, paddingHorizontal: 16, borderRadius: 24, backgroundColor: '#7B3238', flexDirection: 'row', alignItems: 'center', gap: 4 },
+  endText: { color: 'white', fontSize: 15, fontWeight: '700' },
+  voiceDock: { position: 'absolute', left: 18, right: 18, alignItems: 'center' },
+  warning: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 20, backgroundColor: '#493113', borderWidth: 1, borderColor: '#B6893E' },
+  warningText: { color: '#FFE6B3', flex: 1, fontSize: 19, lineHeight: 26, fontWeight: '700' },
+  connecting: { padding: 22, gap: 10, borderRadius: 24, backgroundColor: 'rgba(7, 19, 31, 0.88)' },
+  detailsHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 20 },
+  detailsTitle: { color: 'white', fontSize: 24, fontWeight: '700' },
+  details: { padding: 24, gap: 18 },
+  pairCode: { color: 'white', fontSize: 25, lineHeight: 34, letterSpacing: 2 },
 });

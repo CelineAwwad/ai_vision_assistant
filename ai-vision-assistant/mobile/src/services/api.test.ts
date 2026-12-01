@@ -1,5 +1,9 @@
+import './speechQueue.test';
+import { speechChunks } from './speechChunks';
+import { textLanguage } from './language';
+import { microphoneLevel } from './audioLevel';
 import { SpeechWindow, isCameraQuestion } from './listening';
-import { postVoiceForm, wavUploadForm } from './voice';
+import { postVoiceForm, usableTranscript, wavUploadForm } from './voice';
 import { askSavedFrame, askWhileLive, getSavedFrames, savedFrameImage, type SavedFrame } from './frames';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -179,4 +183,78 @@ test('voice upload serializes a named audio/wav part even with a different platf
     assert.deepEqual(new Uint8Array(await part.arrayBuffer()), wav);
     assert.equal(form.get('language'), language);
   }
+});
+
+
+test('voice upload requests automatic language detection', () => {
+  const file = new File(['audio'], 'question.wav', { type: 'audio/wav' });
+  assert.equal(wavUploadForm(file, 'auto').get('language'), 'auto');
+});
+
+
+test('microphone indicator stays quiet on silence and responds to real PCM intensity', () => {
+  assert.equal(microphoneLevel(new Int16Array()), 0);
+  assert.equal(microphoneLevel(new Int16Array(1600)), 0);
+  assert.equal(microphoneLevel(new Int16Array(1600).fill(50)), 0);
+  const quiet = microphoneLevel(new Int16Array(1600).fill(300));
+  const voice = microphoneLevel(new Int16Array(1600).fill(1800));
+  assert.ok(quiet > 0 && voice > quiet && voice <= 1);
+  assert.equal(microphoneLevel(new Int16Array(1600).fill(-1800)), voice);
+  assert.equal(microphoneLevel(new Int16Array(1600).fill(32767)), 1);
+});
+
+
+test('Arabic voice transcripts are accepted without requiring formal question words or punctuation', () => {
+  for (const text of ['مالون الباب', 'شو في قدامي', 'أقرأ للمكتوب على اللافتة', 'الباب مسكر']) {
+    assert.deepEqual(usableTranscript({ text, language: 'ar' }), { text, language: 'ar' });
+  }
+  assert.deepEqual(usableTranscript({ text: ' Describe this ', language: 'en' }), { text: 'Describe this', language: 'en' });
+});
+
+test('unusable voice transcripts produce feedback instead of a silent return to listening', () => {
+  assert.throws(() => usableTranscript({ text: ' ', language: null }), /clear question/);
+  assert.throws(() => usableTranscript({ text: 'unrecognized language', language: 'ro' }), /Arabic or English/);
+});
+
+
+test('playback language follows the spoken text without a saved preference', () => {
+  assert.equal(textLanguage('الباب أزرق'), 'ar');
+  assert.equal(textLanguage('The door is blue.'), 'en');
+  assert.equal(textLanguage('مرحباً، يوجد باب أمامك.'), 'ar');
+});
+
+
+test('speech chunks preserve a short Arabic sentence and its diacritics intact', () => {
+  const text = 'يُوجَدُ بابٌ أزرقُ أمامَكَ، وإلى جانبه كرسيٌّ صغيرٌ.';
+  assert.deepEqual(speechChunks(text), [text]);
+  const first = 'الباب أمامك. ';
+  const rest = 'هل تريد أن أقرأ اللافتة؟';
+  assert.deepEqual(speechChunks(first + rest), [first, rest]);
+});
+
+test('speech chunks preserve decimal numbers and common dotted abbreviations', () => {
+  const text = 'Dr. A. Smith measured 3.14 m in the U.S. office. Then left.';
+  const parts = speechChunks(text);
+  assert.deepEqual(parts, ['Dr. A. Smith measured 3.14 m in the U.S. office. ', 'Then left.']);
+  assert.deepEqual(speechChunks('العدد ٣.١٤ مكتوب هنا.'), ['العدد ٣.١٤ مكتوب هنا.']);
+});
+
+test('long speech splits at clauses and words without losing Arabic punctuation or text', () => {
+  const text = 'يوجد باب في الأمام، ' + 'وتوجد طاولة إلى جانبه '.repeat(7) + '؛ ثم تظهر نافذة كبيرة.\n  هذا هو المشهد.';
+  const normalized = text.replace(/\s+/gu, ' ').trim();
+  const parts = speechChunks(text, 80);
+  assert.equal(parts.join(''), normalized);
+  assert.ok(parts.every(part => part.length <= 80 && part.trim().length > 0));
+  assert.equal(parts[0], 'يوجد باب في الأمام، ');
+});
+
+test('speech chunk fallback is bounded and retains long words, emojis and combining marks', () => {
+  const text = 'بَ'.repeat(180) + '😀'.repeat(160);
+  const parts = speechChunks(text, 79);
+  assert.equal(parts.join(''), text);
+  assert.ok(parts.every(part => part.length <= 79));
+  assert.ok(parts.every(part => !/^\p{M}/u.test(part)));
+  assert.ok(parts.every(part => !/^[\uDC00-\uDFFF]/u.test(part)));
+  assert.deepEqual(speechChunks('  \n\t '), []);
+  assert.throws(() => speechChunks('hello', 0), RangeError);
 });

@@ -1,7 +1,7 @@
 import { normalizeServer } from './api';
 
 /** Expo's multipart encoder takes the part MIME from File.type, inferred by iOS. */
-export function wavUploadForm(file: Blob & { readonly name: string }, language: 'en' | 'ar'): FormData {
+export function wavUploadForm(file: Blob & { readonly name: string }, language: 'en' | 'ar' | 'auto'): FormData {
   // SpeechWindow writes PCM in a RIFF/WAVE container, so its MIME is known.
   Object.defineProperty(file, 'type', { value: 'audio/wav', configurable: true });
   const form = new FormData();
@@ -23,4 +23,15 @@ export async function postVoiceForm<T>(server: string, path: '/transcribe' | '/f
     }
     throw new Error(typeof data.detail === 'string' ? data.detail : 'The voice request failed.');
   }
+}
+
+
+export function usableTranscript(result: { text: string; language: string | null }): { text: string; language: 'en' | 'ar' } {
+  const text = result.text.trim();
+  if (!text) throw new Error("I couldn't hear a clear question. Please ask again. لم أسمع السؤال بوضوح، حاول مرة أخرى.");
+  if (result.language !== 'ar' && result.language !== 'en') {
+    throw new Error('Please repeat your question in Arabic or English. أعد السؤال بالعربية أو الإنجليزية.');
+  }
+  // Do not reject dialects, punctuation or merged words using a question-word whitelist.
+  return { text, language: result.language };
 }

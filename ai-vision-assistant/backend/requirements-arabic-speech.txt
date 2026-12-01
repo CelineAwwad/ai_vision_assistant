@@ -1,0 +1,5 @@
+# Install without dependencies to reuse the project's CPU onnxruntime:
+# python -m pip install --no-deps -r requirements-arabic-speech.txt
+# python -m pip install gdown
+# python scripts/setup_arabic_speech.py
+tts_arabic @ git+https://github.com/nipponjo/tts_arabic.git@aa7d62bc02a0ea938f7049fa2ae1c35b97919604

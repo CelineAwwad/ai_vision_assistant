@@ -42,6 +42,15 @@ def decode_recording(audio: bytes) -> np.ndarray:
     return np.concatenate(chunks).astype(np.float32) / 32768
 
 
+def supported_language(probabilities) -> str:
+    """Choose between the languages this assistant supports, not all Whisper languages."""
+    supported = [(lang, probability) for lang, probability in probabilities
+                 if lang in {"ar", "en"} and probability > 0]
+    if not supported:
+        raise InvalidAudio("Could not identify English or Arabic speech. Please repeat a longer question.")
+    return max(supported, key=lambda candidate: candidate[1])[0]
+
+
 def transcribe_recording(audio: bytes, language: str) -> dict:
     samples = decode_recording(audio)
     if not samples.any():
@@ -52,11 +61,17 @@ def transcribe_recording(audio: bytes, language: str) -> dict:
     from faster_whisper import WhisperModel
 
     # Release the model at the end of the request before the vision pipeline runs.
-    model = WhisperModel(os.getenv("WHISPER_MODEL", "base"), device="cpu", compute_type="int8",
+    model = WhisperModel(os.getenv("WHISPER_MODEL", "small"), device="cpu", compute_type="int8",
                          cpu_threads=4, local_files_only=True)
+    chosen_language = language
+    if language == "auto":
+        # Short Arabic utterances can rank below unrelated languages. Restrict the
+        # choice to Arabic and English while retaining automatic switching.
+        _, _, probabilities = model.detect_language(audio=samples, vad_filter=True)
+        chosen_language = supported_language(probabilities)
     segments, info = model.transcribe(
-        samples, language=None if language == "auto" else language,
-        beam_size=3, vad_filter=True, condition_on_previous_text=False,
+        samples, language=chosen_language, task="transcribe",
+        beam_size=5, temperature=0, vad_filter=True, condition_on_previous_text=False,
     )
     transcript = " ".join(segment.text.strip() for segment in segments).strip()
-    return {"text": transcript, "language": info.language if transcript else None}
+    return {"text": transcript, "language": chosen_language if transcript else None}

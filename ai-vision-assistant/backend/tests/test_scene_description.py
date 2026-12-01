@@ -106,3 +106,19 @@ def test_prompt_includes_confidence_and_non_exhaustive_evidence():
     prompt=post.call_args.kwargs['json']['messages'][0]['content'][1]['text']
     assert 'partially visible people' in prompt and 'Avoid all/each/every' in prompt
     assert 'NOT exhaustive' in prompt and '0.7' in prompt and '0.8' in prompt
+
+
+def test_spoken_question_waits_for_active_obstacle_check():
+    from threading import Timer
+    response = httpx.Response(200, json={"choices": [{"message": {"content": "باب أزرق."}, "finish_reason": "stop"}]}, request=httpx.Request("POST", "http://localhost"))
+    assert vlm._slot.acquire(blocking=False)
+    release = Timer(0.05, vlm._slot.release)
+    release.start()
+    try:
+        with patch("app.scene_description.httpx.post", return_value=response) as post, patch.object(vlm, "available_memory_bytes", return_value=None):
+            assert vlm.describe_scene(b"image", objects=[], text=[], question="ما لون الباب؟", language="ar") == "باب أزرق."
+            assert post.call_args.kwargs["json"]["max_tokens"] == 320
+    finally:
+        release.join()
+    assert vlm._slot.acquire(blocking=False)
+    vlm._slot.release()

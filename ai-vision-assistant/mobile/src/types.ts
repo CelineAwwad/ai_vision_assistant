@@ -11,5 +11,5 @@ export type Analysis = {
   quality?: { reasons?: string[] } | null;
   errors: { stage: string; message: string; type?: string }[];
 };
-export type Settings = { server: string; autoSpeak: boolean; rate: number; language: string };
+export type Settings = { server: string; autoSpeak: boolean; rate: number };
 export type SearchMode = 'recent' | 'meaning' | 'object' | 'text' | 'time';
