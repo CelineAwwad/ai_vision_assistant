@@ -1,0 +1,3 @@
+# Optional detector runtime for START_CODEX_VISION_TEST.bat.
+# Uses the existing torch/transformers installation for Depth Anything V2.
+onnxruntime>=1.20,<2

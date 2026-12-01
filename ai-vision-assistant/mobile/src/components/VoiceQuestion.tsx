@@ -17,7 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 type Props = { settings: Settings; overlay?: boolean; onLanguage?: (language: 'en' | 'ar') => void } & (
   { frame: SavedFrame; latest?: never; permissionPrompt?: never; code?: never; onBusy?: never; warning?: never }
   | { frame?: never; latest: React.RefObject<ArrayBuffer | null>; permissionPrompt: React.RefObject<boolean>;
-      code: string; onBusy: (busy: boolean) => void; warning: { text: string; at: number } | null }
+      code: string; onBusy: (busy: boolean) => void; warning: { text: string; at: number; announce?: boolean } | null }
 );
 type FrameReply = { answer?: string; question_saved?: boolean; scene_status: string; status: string };
 const titles = {
@@ -51,7 +51,7 @@ export function VoiceQuestion({ settings, latest, permissionPrompt: livePermissi
     return () => subscription.remove();
   }, [permissionPrompt]);
   useEffect(() => {
-    if (foreground && warning && Date.now() - warning.at < 10000) warn.current?.(warning.text);
+    if (foreground && warning && warning.announce !== false && Date.now() - warning.at < 10000) warn.current?.(warning.text);
   }, [warning, foreground]);
   const { stream } = useAudioStream({ sampleRate: 16000, channels: 1, encoding: 'int16',
     onBuffer: buffer => {

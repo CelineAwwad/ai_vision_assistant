@@ -1,0 +1,77 @@
+CURRENT CODEX TEST CONFIGURATION
+The launcher now uses OBSTACLE_PROVIDER=pretrained_doors.
+Only closed-door warnings run locally; the sidewalk detector and depth model
+are not loaded or run in this mode. Codex continues answering questions.
+Restart both test terminals and reload Expo Go after changing versions.
+The existing model files and older experimental providers are retained for rollback.
+
+PREVIOUS COMBINED EXPERIMENT (reference only; not enabled by the launcher)
+
+CODEX + PRETRAINED DOOR / OBSTACLE TEST
+
+START
+1. Keep Docker (ai-vision-db) and Expo running.
+2. Stop the existing backend (port 8000) and Codex adapter (port 8083) terminals.
+3. Stop Qwen to free GPU memory; it is not used by this test.
+4. Run START_CODEX_VISION_TEST.bat. Wait for both servers to start.
+5. Reload Expo Go and restart Live. First inference loads the model weights.
+
+PROVIDERS
+Questions: remote model accessed through your signed-in Codex CLI.
+Closed doors: perseusdg/doorway-door-people-window-seg (YOLO26n-seg ONNX).
+  The model distinguishes door, doorway, people, window and mirror. Bounding
+  boxes are used for warnings; segmentation masks are not displayed. Mirror
+  filtering and conflicting door/doorway suppression use the author's rules.
+Sidewalk obstacles: J4VIS-2026/yolov8n-sidewalk-obstacle (YOLOv8n INT8 ONNX).
+  Its 24 embedded class labels include poles, bollards, chairs, tables, people,
+  barriers, and other pedestrian objects. This replaces COCO-only detection
+  in this test provider. Traffic signs are objects, not recognized warning text.
+Relative nearness: Depth Anything V2 Small. No distances in metres are produced.
+
+The two ONNX models run locally on CPU with two threads per model, using the
+existing ONNX Runtime installation. Depth uses CUDA when available.
+No new GPU runtime is installed. Camera question frames still go to Codex.
+
+Checks are scheduled once per second, with one model check in flight. Network,
+face blurring, cold loading and inference add latency. Central foreground
+objects are tested for relative nearness and matched across two consecutive
+checks. Closed doors use position and two checks, independent of depth, since
+flat doors can have ambiguous relative-depth estimates. A doorway detection
+never produces a safe-to-walk instruction. Tracks are isolated per session.
+
+LIMITATIONS
+This is an unvalidated experiment. Test missed hazards, false alarms and delays
+on your own footage. The pretrained models can confuse glass, mirrors, windows
+and doors. Empty warnings do not establish a clear path. The phone's warning
+beep and question-interruption behavior are unchanged.
+
+FILES AND SETUP
+backend/models/doorway/doorway_seg_yolo26n.onnx
+backend/models/sidewalk/model.onnx
+backend/models/depth-anything-v2-small/
+Weights are ignored by Git. From the project root, install missing files with:
+backend\.venv\Scripts\python.exe backend\scripts\setup_pretrained_hazards.py
+backend\.venv\Scripts\python.exe backend\scripts\setup_obstacle_depth.py
+Only if ONNX Runtime is missing:
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-obstacles.txt
+The detector installer pins repository revisions and checks SHA-256 hashes.
+
+REVERT
+Close both test terminals and run START_AI_VISION.bat to return to Qwen.
+The test launcher only sets child-process environment variables. backend/.env
+is unchanged. The earlier COCO/depth experiment remains available by setting
+OBSTACLE_PROVIDER=yolo_depth instead of pretrained_depth in a test terminal.
+
+MODEL SOURCES AND ATTRIBUTION
+Door model (AGPL-3.0):
+https://huggingface.co/perseusdg/doorway-door-people-window-seg
+Revision: fc5fb4cc8ccc164d8c8618fc28417ebe98e638e2
+Sidewalk model (AGPL-3.0-only), Copyright (C) 2026 J4VIS:
+https://huggingface.co/J4VIS-2026/yolov8n-sidewalk-obstacle
+Revision: 8feeca4dbf386e77bc76ce93f34caa7301d76c84
+Required dataset attribution from the sidewalk model card:
+이 결과물은 AI 허브의 「인도보행 영상」 데이터셋을 활용하였습니다.
+This work uses AI Hub's sidewalk-walking video dataset. Original dataset images
+and annotations are not redistributed here.
+Depth model (Apache-2.0):
+https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf

@@ -8,7 +8,13 @@ import httpx
 from app.scene_description import _slot, is_enabled
 
 
-async def inspect_hazards(image: bytes) -> dict:
+async def inspect_hazards(image: bytes, tracking_state: dict | None = None) -> dict:
+    if os.getenv("OBSTACLE_PROVIDER") in {"yolo_depth", "pretrained_depth", "pretrained_doors"}:
+        from fastapi.concurrency import run_in_threadpool
+        from app.experimental_obstacles import inspect
+        return await run_in_threadpool(inspect, image, tracking_state if tracking_state is not None else {})
+    if os.getenv("CODEX_VISION_TEST") == "1":
+        return {"warning_status": "disabled", "warnings": []}
     if not is_enabled():
         return {"warning_status": "disabled", "warnings": []}
     if not _slot.acquire(blocking=False):

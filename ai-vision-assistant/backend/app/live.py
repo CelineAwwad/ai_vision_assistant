@@ -1,6 +1,7 @@
 """Ephemeral iPhone camera sessions, served by a single FastAPI worker."""
 import asyncio
 import logging
+import os
 import json
 import secrets
 from contextlib import suppress
@@ -93,8 +94,12 @@ async def publish(socket: WebSocket, detect: bool = True, alerts: bool = False):
     warning_started = 0.0
     next_save = next_warning = 0.0
     question_active = False
+    obstacle_tracks = {}
+    warning_interval = 1.0 if os.getenv("OBSTACLE_PROVIDER") in {"yolo_depth", "pretrained_depth", "pretrained_doors"} else 2.0
     try:
-        await socket.send_json({"type": "ready", "code": code})
+        await socket.send_json({"type": "ready", "code": code,
+                                "warning_status": "loading" if alerts else "disabled",
+                                "warnings": []})
         while True:
             message = await asyncio.wait_for(socket.receive(), timeout=30)
             if message["type"] == "websocket.disconnect":
@@ -142,8 +147,8 @@ async def publish(socket: WebSocket, detect: bool = True, alerts: bool = False):
                 warning_task = None
             if alerts and warning_task is None and monotonic() >= next_warning:
                 warning_started = monotonic()
-                warning_task = asyncio.create_task(inspect_hazards(frame))
-                next_warning = monotonic() + 2
+                warning_task = asyncio.create_task(inspect_hazards(frame, obstacle_tracks))
+                next_warning = monotonic() + warning_interval
             if detection is not None and detection.done():
                 reply.update(detection.result())
                 detection = None

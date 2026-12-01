@@ -1,3 +1,4 @@
+import { advanceWarning } from './warnings';
 import './speechQueue.test';
 import { speechChunks } from './speechChunks';
 import { textLanguage } from './language';
@@ -257,4 +258,25 @@ test('speech chunk fallback is bounded and retains long words, emojis and combin
   assert.ok(parts.every(part => !/^[\uDC00-\uDFFF]/u.test(part)));
   assert.deepEqual(speechChunks('  \n\t '), []);
   assert.throws(() => speechChunks('hello', 0), RangeError);
+});
+
+
+test('a returning hazard restores its banner without repeating speech during cooldown', () => {
+  const first = advanceWarning('Door ahead', 0, 1000, { text: '', at: 0 })!;
+  assert.equal(first.warning?.announce, true);
+  const clear = advanceWarning('', 0, 2000, first.lastAnnounced)!;
+  assert.equal(clear.warning, null);
+  const returned = advanceWarning('Door ahead', 0, 3000, clear.lastAnnounced)!;
+  assert.equal(returned.warning?.text, 'Door ahead');
+  assert.equal(returned.warning?.at, 3000);
+  assert.equal(returned.warning?.announce, false);
+  const repeated = advanceWarning('Door ahead', 0, 21000, returned.lastAnnounced)!;
+  assert.equal(repeated.warning?.announce, true);
+});
+
+test('stale checks cannot clear or revive a hazard banner', () => {
+  const last = { text: 'Door ahead', at: 1000 };
+  assert.equal(advanceWarning('', 10001, 12000, last), null);
+  assert.equal(advanceWarning('Door ahead', 10000, 12000, last), null);
+  assert.equal(advanceWarning('Door ahead', NaN, 12000, last), null);
 });

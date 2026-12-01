@@ -7,6 +7,7 @@ import { useAudioPlayer } from 'expo-audio';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { Button, colors, Notice } from '../components/ui';
 import { VoiceQuestion } from '../components/VoiceQuestion';
+import { advanceWarning } from '../services/warnings';
 import { normalizeServer } from '../services/api';
 import type { Settings } from '../types';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -115,7 +116,7 @@ function LiveSession({ settings, finish, permissionPrompt, onEnd }: Omit<Props, 
   const [sharing, setSharing] = useState(false);
   const [storage, setStorage] = useState('Waiting to save a frame');
   const [warningStatus, setWarningStatus] = useState('Checking for visible obstacles');
-  const [warning, setWarning] = useState<{ text: string; at: number } | null>(null);
+  const [warning, setWarning] = useState<{ text: string; at: number; announce?: boolean } | null>(null);
   const connection = useRef<WebSocket | null>(null);
   const detectedLanguage = useRef<'en' | 'ar'>('en');
   const onLanguage = useCallback((language: 'en' | 'ar') => { detectedLanguage.current = language; }, []);
@@ -198,11 +199,22 @@ function LiveSession({ settings, finish, permissionPrompt, onEnd }: Omit<Props, 
         if (reply.storage_status === 'saved') setStorage('Saving blurred frames every 5 seconds');
         if (reply.storage_status === 'unavailable') setStorage('Frame saving unavailable. Check the database.');
         if (reply.warning_status) {
-          setWarningStatus(reply.warning_status === 'checked' ? 'Checking periodically for visible obstacles' : 'Obstacle checks temporarily unavailable');
+          setWarningStatus(reply.warning_status === 'checked'
+            ? reply.warning_provider === 'pretrained-doors'
+              ? 'Closed-door checks active; obstacle checks off'
+              : reply.warning_provider === 'pretrained-depth-experimental'
+              ? 'Experimental closed-door and obstacle checks'
+              : reply.warning_provider === 'yolo-depth-experimental'
+              ? 'Experimental object and depth checks; door and sign detection unavailable'
+              : 'Checking periodically for visible obstacles'
+            : reply.warning_status === 'loading' ? 'Loading warning checks…'
+              : reply.warning_status === 'busy' ? 'Warning checks are busy'
+              : reply.warning_status === 'disabled' ? 'Warning checks are disabled on this backend'
+              : 'Warning checks unavailable. Check the backend terminal.');
           const labels: Record<string, string> = detectedLanguage.current === 'ar'
             ? { closed_door: 'قد يكون هناك باب مغلق أمامك.', obstacle: 'قد يكون هناك عائق أمامك.', warning_sign: 'تظهر علامة تحذير في المشهد.' }
             : { closed_door: 'Possible closed door ahead.', obstacle: 'Possible obstacle ahead.', warning_sign: 'A warning sign is visible.' };
-          const text = (reply.warnings as string[]).map(key => labels[key]).filter(Boolean).join(' ');
+          const text = ((reply.warnings ?? []) as string[]).map(key => labels[key]).filter(Boolean).join(' ');
           if (text && voiceBusy.current && (reply.warning_age || 0) < 10 && Date.now() - lastBeep.current > 8000) {
             lastBeep.current = Date.now();
             // A separate player: never change audio mode, stop speech, or touch recording.
@@ -212,10 +224,12 @@ function LiveSession({ settings, finish, permissionPrompt, onEnd }: Omit<Props, 
               // Keep visual warnings and the active question working if playback fails.
             });
           }
-          if (!text) setWarning(null);
-          else if (text !== lastWarning.current.text || Date.now() - lastWarning.current.at > 20000) {
-            const value = { text, at: Date.now() - (reply.warning_age || 0) * 1000 };
-            lastWarning.current = value; setWarning(value);
+          if (reply.warning_status === 'checked') {
+            const update = advanceWarning(text, (reply.warning_age || 0) * 1000, Date.now(), lastWarning.current);
+            if (update) {
+              lastWarning.current = update.lastAnnounced;
+              setWarning(update.warning);
+            }
           }
         }
         watchConnection();
@@ -249,6 +263,7 @@ function LiveSession({ settings, finish, permissionPrompt, onEnd }: Omit<Props, 
           <Pressable accessibilityRole="button" accessibilityLabel="End live session" onPress={onEnd} style={styles.endButton}><Ionicons name="close" size={22} color="white" /><Text style={styles.endText}>End</Text></Pressable>
         </View>
       </View>
+      {!warning && !!code && <Text style={[styles.small, { backgroundColor: 'rgba(7, 19, 31, 0.85)', padding: 10, borderRadius: 12 }]}>{warningStatus}</Text>}
       {!!warning && <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={[styles.warning, landscape && { maxWidth: '48%' }]}>
         <Ionicons name="warning" size={26} color="#FFDA8B" /><Text style={styles.warningText}>{warning.text}</Text>
       </View>}
